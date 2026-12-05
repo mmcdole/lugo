@@ -230,32 +230,42 @@ func treeFromTableObject(
 		visits[table] = treeVisitComplete
 	}()
 
+	if table == nil || table.owner == nil {
+		return nil, ErrClosed
+	}
+
 	integerCount := 0
 	stringCount := 0
 	var maximumIndex uint64
-	previous := nilSlot
-	for {
-		key, _, found, err := table.next(previous)
-		if err != nil {
-			return nil, err
-		}
-		if !found {
-			break
-		}
 
-		switch key.kind() {
+	array := table.array.values()
+	for index := range array {
+		if array[index].isNil() {
+			continue
+		}
+		integerCount++
+		maximumIndex = uint64(index + 1)
+	}
+
+	entries := table.store.entries.values()
+	for index := range entries {
+		entry := &entries[index]
+		if entry.hash == entryHashEmpty || entry.value.isNil() {
+			continue
+		}
+		switch entry.key.kind() {
 		case NumberKind:
-			index, sequenceKey := treeSequenceIndex(key)
+			seqIndex, sequenceKey := treeSequenceIndex(entry.key)
 			if !sequenceKey {
 				return nil, fmt.Errorf(
 					"%w: number key %s is not a supported positive integer index",
 					ErrUnsupportedTreeValue,
-					key.diagnosticString(),
+					entry.key.diagnosticString(),
 				)
 			}
 			integerCount++
-			if index > maximumIndex {
-				maximumIndex = index
+			if seqIndex > maximumIndex {
+				maximumIndex = seqIndex
 			}
 		case StringKind:
 			stringCount++
@@ -263,10 +273,9 @@ func treeFromTableObject(
 			return nil, fmt.Errorf(
 				"%w: table key has kind %s",
 				ErrUnsupportedTreeValue,
-				key.kind(),
+				entry.key.kind(),
 			)
 		}
-		previous = key
 	}
 
 	if integerCount != 0 && stringCount != 0 {
@@ -292,33 +301,44 @@ func treeFromTableObject(
 			)
 		}
 		sequence := make([]any, integerCount)
-		for index := range sequence {
-			value, _ := table.rawIntSlot(index + 1)
-			converted, err := treeFromSlot(value, depth+1, visits)
+		for index := range array {
+			if array[index].isNil() {
+				continue
+			}
+			converted, err := treeFromSlot(array[index], depth+1, visits)
 			if err != nil {
 				return nil, err
 			}
 			sequence[index] = converted
 		}
+		if table.store.integerKeys != 0 {
+			for index := range entries {
+				entry := &entries[index]
+				if entry.hash == entryHashEmpty || entry.value.isNil() {
+					continue
+				}
+				seqIndex, _ := treeSequenceIndex(entry.key)
+				converted, err := treeFromSlot(entry.value, depth+1, visits)
+				if err != nil {
+					return nil, err
+				}
+				sequence[int(seqIndex)-1] = converted
+			}
+		}
 		return sequence, nil
 	}
 
 	fields := make(map[string]any, stringCount)
-	previous = nilSlot
-	for {
-		key, value, found, err := table.next(previous)
+	for index := range entries {
+		entry := &entries[index]
+		if entry.hash == entryHashEmpty || entry.value.isNil() {
+			continue
+		}
+		converted, err := treeFromSlot(entry.value, depth+1, visits)
 		if err != nil {
 			return nil, err
 		}
-		if !found {
-			break
-		}
-		converted, err := treeFromSlot(value, depth+1, visits)
-		if err != nil {
-			return nil, err
-		}
-		fields[stringSlotText(key)] = converted
-		previous = key
+		fields[stringSlotText(entry.key)] = converted
 	}
 	return fields, nil
 }

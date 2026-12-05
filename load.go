@@ -556,24 +556,38 @@ func (state *State) loadPrototypeObject(
 	prototype *Prototype,
 ) *functionObject {
 	count := int(prototype.upvalues)
-	upvalues := make([]*upvalue, count)
-	if count != 0 {
-		cells := make([]upvalue, count)
-		for index := range cells {
-			cells[index].storage = nilSlot
-			cells[index].cell = &cells[index].storage
-			upvalues[index] = &cells[index]
+	var function *functionObject
+	if count == 1 {
+		cell := &upvalue{storage: nilSlot}
+		cell.cell = &cell.storage
+		state.runtime.collection.charge(upvalueCellsRetainedBytes(1))
+		function = newSingleUpvalueLuaFunction(
+			state,
+			prototype,
+			state.globalEnvironment(),
+			cell,
+		)
+	} else {
+		var upvalues []*upvalue
+		if count != 0 {
+			upvalues = make([]*upvalue, count)
+			cells := make([]upvalue, count)
+			for index := range cells {
+				cells[index].storage = nilSlot
+				cells[index].cell = &cells[index].storage
+				upvalues[index] = &cells[index]
+			}
+			state.runtime.collection.charge(
+				upvalueCellsRetainedBytes(count),
+			)
 		}
-		state.runtime.collection.charge(
-			upvalueCellsRetainedBytes(count),
+		function = newLuaFunctionOwned(
+			state,
+			prototype,
+			state.globalEnvironment(),
+			upvalues,
 		)
 	}
-	function := newLuaFunctionOwned(
-		state,
-		prototype,
-		state.globalEnvironment(),
-		upvalues,
-	)
 	state.chargePrototypeTree(prototype)
 	return function
 }

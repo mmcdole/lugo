@@ -874,26 +874,43 @@ func installClosure(
 	prototype := parent.prototype
 	child := prototype.children[code.bx()]
 	count := int(child.upvalues)
-	var bindings []*upvalue
-	if count != 0 {
-		bindings = make([]*upvalue, count)
-	}
-	for index := 0; index < count; index++ {
-		binding := prototype.code[bindingPC+index]
+	var closure *functionObject
+	if count == 1 {
+		binding := prototype.code[bindingPC]
+		var cell *upvalue
 		if binding.opcode() == opMove {
-			bindings[index] = thread.captureUpvalue(
-				int(frame.base) + binding.b(),
-			)
+			cell = thread.captureUpvalue(int(frame.base) + binding.b())
 		} else {
-			bindings[index] = parent.luaUpvalueUnchecked(binding.b())
+			cell = parent.luaUpvalueUnchecked(binding.b())
 		}
+		closure = newSingleUpvalueLuaFunction(
+			thread.state,
+			child,
+			parent.environment,
+			cell,
+		)
+	} else {
+		var bindings []*upvalue
+		if count != 0 {
+			bindings = make([]*upvalue, count)
+		}
+		for index := 0; index < count; index++ {
+			binding := prototype.code[bindingPC+index]
+			if binding.opcode() == opMove {
+				bindings[index] = thread.captureUpvalue(
+					int(frame.base) + binding.b(),
+				)
+			} else {
+				bindings[index] = parent.luaUpvalueUnchecked(binding.b())
+			}
+		}
+		closure = newLuaFunctionOwned(
+			thread.state,
+			child,
+			parent.environment,
+			bindings,
+		)
 	}
-	closure := newLuaFunctionOwned(
-		thread.state,
-		child,
-		parent.environment,
-		bindings,
-	)
 	writeSlot(
 		&thread.values[int(frame.base)+code.a()],
 		slotFromFunctionObject(closure),

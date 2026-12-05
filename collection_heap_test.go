@@ -99,9 +99,8 @@ func TestSemanticHeapAccountingBoundary(t *testing.T) {
 		[]*upvalue{cell},
 	)
 	afterFirst := state.semanticHeap()
-	wantLua := uint64(unsafe.Sizeof(functionObject{})) +
-		uint64(unsafe.Sizeof((*functionObject)(nil))) +
-		uint64(unsafe.Sizeof((*upvalue)(nil)))
+	wantLua := uint64(unsafe.Sizeof(singleUpvalueFunctionAllocation{})) +
+		uint64(unsafe.Sizeof((*functionObject)(nil)))
 	wantPrototype := uint64(unsafe.Sizeof(*prototype)) +
 		uint64(cap(prototype.code))*uint64(unsafe.Sizeof(instruction(0))) +
 		uint64(cap(prototype.constants))*uint64(unsafe.Sizeof(slot{})) +

@@ -421,6 +421,9 @@ func (table *tableObject) rawLen() int {
 		return low
 	}
 
+	if table.store.integerKeys == 0 {
+		return arrayLength
+	}
 	if _, found := table.rawIntSlot(arrayLength + 1); !found {
 		return arrayLength
 	}

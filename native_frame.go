@@ -674,19 +674,11 @@ func (frame Frame) argument(index int) (slot, bool) {
 func (frame Frame) activation() *activation {
 	if frame.thread == nil ||
 		frame.token == 0 ||
-		frame.token&nativeTerminalBit != 0 ||
 		frame.thread.activeNativeToken != frame.token ||
-		frame.depth <= 0 ||
 		frame.depth != len(frame.thread.frames) {
 		panic("lua: stale or terminal native frame")
 	}
-	call := &frame.thread.frames[frame.depth-1]
-	if call.function == nil ||
-		call.function.prototype != nil ||
-		call.function.body == nil {
-		panic("lua: stale or invalid native frame")
-	}
-	return call
+	return &frame.thread.frames[frame.depth-1]
 }
 
 func (frame Frame) checkCaptureIndex(function *functionObject, index int) {

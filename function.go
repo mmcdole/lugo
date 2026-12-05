@@ -49,6 +49,14 @@ type functionObject struct {
 	gcMark      objectMark
 }
 
+// singleUpvalueFunctionAllocation keeps a 1-upvalue Lua closure and its
+// pointer slot in one 48-byte Go allocation (the same size class as a bare
+// functionObject) without growing nativeFunctionAllocation.
+type singleUpvalueFunctionAllocation struct {
+	functionObject
+	upvalue0 *upvalue
+}
+
 type nativeFunctionData struct {
 	entry    NativeFunc
 	direct   nativeDirectFunc
@@ -86,18 +94,59 @@ func newLuaFunctionOwned(
 			panic("lua: Lua function has an invalid upvalue")
 		}
 	}
-	if len(upvalues) != cap(upvalues) {
-		upvalues = exactSlice(upvalues)
+	if len(upvalues) == 1 {
+		return newSingleUpvalueLuaFunction(
+			state,
+			prototype,
+			environment,
+			upvalues[0],
+		)
 	}
 	created := &functionObject{
 		prototype:   prototype,
 		environment: environment,
 	}
-	if len(upvalues) != 0 {
+	if len(upvalues) > 1 {
+		if len(upvalues) != cap(upvalues) {
+			upvalues = exactSlice(upvalues)
+		}
 		created.body = unsafe.Pointer(unsafe.SliceData(upvalues))
 	}
 	state.registerFunction(created)
 	return created
+}
+
+func newSingleUpvalueLuaFunction(
+	state *State,
+	prototype *Prototype,
+	environment *tableObject,
+	cell *upvalue,
+) *functionObject {
+	if state == nil ||
+		state.runtime == nil ||
+		prototype == nil ||
+		!prototype.isSealed() {
+		panic("lua: invalid Lua function")
+	}
+	if environment == nil || environment.owner != state.runtime {
+		panic("lua: invalid Lua function environment")
+	}
+	if prototype.upvalues != 1 {
+		panic("lua: Lua function upvalue count does not match its prototype")
+	}
+	if cell == nil || cell.cell == nil {
+		panic("lua: Lua function has an invalid upvalue")
+	}
+	allocation := &singleUpvalueFunctionAllocation{
+		functionObject: functionObject{
+			prototype:   prototype,
+			environment: environment,
+		},
+		upvalue0: cell,
+	}
+	allocation.functionObject.body = unsafe.Pointer(&allocation.upvalue0)
+	state.registerFunction(&allocation.functionObject)
+	return &allocation.functionObject
 }
 
 func newNativeFunctionOwned(

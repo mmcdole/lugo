@@ -56,7 +56,8 @@ func (directory *hostDirectory) publish(
 	defer directory.mutex.Unlock()
 
 	key := weak.Make(header)
-	if reference, found := directory.entries[key]; found {
+	reference, found := directory.entries[key]
+	if found {
 		if existing := reference.Value(); existing != nil {
 			if existing.owner != header.owner ||
 				existing.kind != kind ||
@@ -75,7 +76,7 @@ func (directory *hostDirectory) publish(
 		object: object,
 		kind:   kind,
 	}
-	if _, found := directory.entries[key]; !found {
+	if !found {
 		directory.keys = append(directory.keys, key)
 	}
 	directory.entries[key] = weak.Make(token)
