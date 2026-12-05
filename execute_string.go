@@ -201,6 +201,22 @@ func concatDirectValues(
 		total += length
 	}
 
+	if total <= shortStringLimit {
+		var scratch [shortStringLimit]byte
+		out := scratch[:0]
+		for _, value := range values {
+			if value.isNumber() {
+				out = appendLuaNumber(
+					out,
+					math.Float64frombits(value.bits),
+				)
+			} else {
+				out = append(out, stringSlotText(value)...)
+			}
+		}
+		return stringSlot(thread.owner.strings.makeBytes(out)), false
+	}
+
 	var builder strings.Builder
 	builder.Grow(total)
 	for _, value := range values {

@@ -492,13 +492,7 @@ func stringMatchesBytes(
 		stringLength(candidate.ref, candidate.bits) != len(bytes) {
 		return false
 	}
-	text := stringText(candidate.ref, candidate.bits)
-	for index, current := range bytes {
-		if text[index] != current {
-			return false
-		}
-	}
-	return true
+	return stringText(candidate.ref, candidate.bits) == string(bytes)
 }
 
 func stringRefMatchesText(
