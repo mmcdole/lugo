@@ -40,12 +40,14 @@ go run ./cmd/generate \
   -preset large -output /tmp/lunar-cbor-large.cbor
 ```
 
-The expected current checksums are:
+The expected structural checksums and byte sizes are (raw file SHA-256 varies
+across processes because `lua-cbor` encodes maps in `pairs()` order under
+per-process seeded string hashing):
 
-| Preset | Bytes | File SHA-256 | Structural SHA-256 |
-|---|---:|---|---|
-| small | 8,011 | `5a840e6955b60c49832742a9e279c0d92163abceb96a22d79e7ce22c98d4b633` | `7bfe6d54697c9c0954bacc2b141d373e2d87ff419ab5f868359db0e673bcadfd` |
-| large | 9,208,046 | `65c43f4abd104fb629f22aee7801d3b458a93e24e6a6ec6dffb4c4b02252ab7c` | `dfced0fa169e1abb659ef54220f2395c7c3b5757c1b8ae129b3487c7a489eead` |
+| Preset | Bytes | Structural SHA-256 |
+|---|---:|---|
+| small | 8,011 | `7bfe6d54697c9c0954bacc2b141d373e2d87ff419ab5f868359db0e673bcadfd` |
+| large | 9,208,046 | `dfced0fa169e1abb659ef54220f2395c7c3b5757c1b8ae129b3487c7a489eead` |
 
 Verify the file hashes with:
 
