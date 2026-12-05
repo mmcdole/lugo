@@ -54,6 +54,10 @@ func functionRetainedBytes(function *functionObject) uint64 {
 			uint64(cap(body.captures))*
 				uint64(unsafe.Sizeof(slot{}))
 	}
+	if function.prototype.upvalues == 1 {
+		return uint64(unsafe.Sizeof(singleUpvalueFunctionAllocation{})) +
+			collectedObjectLedgerBytes
+	}
 	return uint64(unsafe.Sizeof(*function)) +
 		collectedObjectLedgerBytes +
 		uint64(function.prototype.upvalues)*

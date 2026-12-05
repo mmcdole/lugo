@@ -518,6 +518,25 @@ func TestPrototypeInstructionVerification(t *testing.T) {
 			},
 		},
 		{
+			name: "backward FORPREP loop inversion",
+			builder: func() *prototypeBuilder {
+				builder := testPrototypeBuilder(
+					makeABx(opLoadK, 0, 0),
+					makeABx(opLoadK, 1, 1),
+					makeABx(opLoadK, 2, 0),
+					makeAsBx(opForLoop, 0, 1),
+					makeAsBx(opForPrep, 0, -2),
+					makeABC(opReturn, 0, 1, 0),
+				)
+				builder.registers = 4
+				builder.constants = []slot{
+					numberSlot(0),
+					numberSlot(1),
+				}
+				return builder
+			},
+		},
+		{
 			name: "setlist missing extra word",
 			builder: func() *prototypeBuilder {
 				return testPrototypeBuilder(

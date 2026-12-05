@@ -45,21 +45,6 @@ func (err *ResultCapacityError) Results() []Value {
 	return results
 }
 
-func newResultCapacityError(
-	results []slot,
-	available int,
-) *ResultCapacityError {
-	owned := make([]Value, len(results))
-	for index := range results {
-		owned[index] = results[index].owningValue()
-	}
-	return &ResultCapacityError{
-		Required:  len(results),
-		Available: available,
-		results:   owned,
-	}
-}
-
 // Call invokes callable in protected mode on state's main Thread.
 //
 // Callable may be a Function or a value with a Function-valued __call
@@ -182,6 +167,21 @@ func (state *State) CallInto(
 		allResults,
 	)
 	return count, err
+}
+
+func newResultCapacityError(
+	results []slot,
+	available int,
+) *ResultCapacityError {
+	owned := make([]Value, len(results))
+	for index := range results {
+		owned[index] = results[index].owningValue()
+	}
+	return &ResultCapacityError{
+		Required:  len(results),
+		Available: available,
+		results:   owned,
+	}
 }
 
 func validateFixedResultCount(resultCount int) error {
@@ -316,6 +316,14 @@ func (state *State) callMainCompactNone(
 		)
 	}
 
+	if state.closeContext == nil {
+		if failure := state.admitExecutionContext(); failure != nil {
+			return failure
+		}
+		if state.ambientDone != nil {
+			thread.resetContextBudget()
+		}
+	}
 	state.active = thread
 	thread.status = ThreadRunning
 	defer func() {
@@ -424,6 +432,7 @@ func (thread *threadObject) resetMainCall() {
 	thread.activeNativeToken = 0
 	thread.nativeCallDepth = 0
 	thread.errorHandlerDepth = 0
+	thread.contextBudget = 0
 	thread.state.limits = resourceLimits{
 		values: thread.state.options.MaxValues,
 		frames: thread.state.options.MaxFrames,

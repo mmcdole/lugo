@@ -34,6 +34,10 @@ func TestSmallPresetLoadRoundTripsWithStableOracle(t *testing.T) {
 	if measured.Oracle.Areas != 3 || measured.Oracle.Rooms != 32 || measured.Oracle.Exits != 96 || measured.Oracle.Tables != 172 {
 		t.Fatalf("unexpected small-preset oracle: %+v", measured.Oracle)
 	}
+	const wantStructuralDigest = "7bfe6d54697c9c0954bacc2b141d373e2d87ff419ab5f868359db0e673bcadfd"
+	if measured.Oracle.Digest != wantStructuralDigest {
+		t.Fatalf("small-preset structural digest = %s, want %s", measured.Oracle.Digest, wantStructuralDigest)
+	}
 }
 
 func TestSmallPresetSaveRoundTripsWithoutModifyingSharedInput(t *testing.T) {

@@ -1,10 +1,12 @@
 //go:build aix || android || darwin || dragonfly || freebsd || illumos || ios || linux || netbsd || openbsd || solaris
 
-package lua
+package hostos
 
 import "syscall"
 
-func hostProcessCPUSeconds() (float64, bool) {
+// ProcessCPUSeconds returns the current process's user + system CPU time in
+// seconds from getrusage.
+func ProcessCPUSeconds() (float64, bool) {
 	var usage syscall.Rusage
 	if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
 		return 0, false

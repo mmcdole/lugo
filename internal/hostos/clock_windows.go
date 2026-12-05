@@ -1,10 +1,12 @@
 //go:build windows
 
-package lua
+package hostos
 
 import "syscall"
 
-func hostProcessCPUSeconds() (float64, bool) {
+// ProcessCPUSeconds returns the current process's kernel + user CPU time in
+// seconds from GetProcessTimes.
+func ProcessCPUSeconds() (float64, bool) {
 	process, err := syscall.GetCurrentProcess()
 	if err != nil {
 		return 0, false

@@ -1,4 +1,4 @@
-package lua
+package hostos
 
 import (
 	"strconv"
@@ -26,8 +26,10 @@ var (
 	}
 )
 
-func formatDate(format string, date time.Time) ([]byte, bool) {
-	if len(format) > maximumConstructedStringBytes {
+// FormatDate formats date with C-style strftime directives in the C locale.
+// It returns tooLarge=true if the output would exceed maxBytes.
+func FormatDate(format string, date time.Time, maxBytes int) ([]byte, bool) {
+	if len(format) > maxBytes {
 		return nil, true
 	}
 	capacity := len(format)
@@ -43,7 +45,7 @@ func formatDate(format string, date time.Time) ([]byte, bool) {
 	text := make([]byte, 0, capacity)
 	for index := 0; index < len(format); index++ {
 		if format[index] != '%' || index+1 == len(format) {
-			if len(text) == maximumConstructedStringBytes {
+			if len(text) == maxBytes {
 				return nil, true
 			}
 			text = append(text, format[index])
@@ -53,7 +55,7 @@ func formatDate(format string, date time.Time) ([]byte, bool) {
 		directive := format[index]
 		if directive == 'Z' {
 			name, _ := date.Zone()
-			if len(name) > maximumConstructedStringBytes-len(text) {
+			if len(name) > maxBytes-len(text) {
 				return nil, true
 			}
 			text = append(text, name...)
@@ -61,7 +63,7 @@ func formatDate(format string, date time.Time) ([]byte, bool) {
 		}
 		if directive == '+' {
 			growth := datePlusLength(date)
-			if growth > maximumConstructedStringBytes-len(text) {
+			if growth > maxBytes-len(text) {
 				return nil, true
 			}
 			text = appendDateDirective(text, directive, date)
@@ -74,7 +76,7 @@ func formatDate(format string, date time.Time) ([]byte, bool) {
 			directive,
 			date,
 		)
-		if len(rendered) > maximumConstructedStringBytes-len(text) {
+		if len(rendered) > maxBytes-len(text) {
 			return nil, true
 		}
 		text = append(text, rendered...)

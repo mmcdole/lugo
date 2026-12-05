@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"errors"
 	"io"
 	"strconv"
 	"strings"
@@ -480,33 +481,41 @@ func debugTraceback(frame Frame) Outcome {
 		}
 	}
 
-	records := make([]debugActivation, 0, 16)
-	for current := level; ; current++ {
-		record, found := thread.debugActivation(current)
-		if !found {
-			break
-		}
-		records = append(records, record)
+	total := thread.logicalFrameCount()
+	var remaining uint64
+	if level >= 0 && uint64(level) < total {
+		remaining = total - uint64(level)
 	}
+	shown := int(min(remaining, 21))
 
 	var output strings.Builder
-	output.Grow(len(message) + 32 + len(records)*48)
+	output.Grow(len(message) + 32 + shown*48)
 	if hasMessage {
 		output.WriteString(message)
 		output.WriteByte('\n')
 	}
 	output.WriteString("stack traceback:")
-	if len(records) <= 21 {
-		for _, record := range records {
-			debugAppendTraceFrame(&output, thread, record)
+	if remaining <= 21 {
+		for offset := uint64(0); offset < remaining; offset++ {
+			if record, found := thread.debugActivationAt(
+				uint64(level) + offset,
+			); found {
+				debugAppendTraceFrame(&output, thread, record)
+			}
 		}
 	} else {
-		for _, record := range records[:11] {
-			debugAppendTraceFrame(&output, thread, record)
+		for offset := uint64(0); offset < 11; offset++ {
+			if record, found := thread.debugActivationAt(
+				uint64(level) + offset,
+			); found {
+				debugAppendTraceFrame(&output, thread, record)
+			}
 		}
 		output.WriteString("\n\t...")
-		for _, record := range records[len(records)-10:] {
-			debugAppendTraceFrame(&output, thread, record)
+		for current := total - 10; current < total; current++ {
+			if record, found := thread.debugActivationAt(current); found {
+				debugAppendTraceFrame(&output, thread, record)
+			}
 		}
 	}
 	return frame.ReturnString(output.String())
@@ -556,6 +565,11 @@ func debugConsole(frame Frame) Outcome {
 	input := &state.streams.stdin
 	output := &state.streams.stderr
 	for {
+		if frame.thread.contextBudget != 0 {
+			if failure := pollExecutionContext(frame.thread); failure != nil {
+				return frame.sealError(failure)
+			}
+		}
 		_, _ = output.WriteString("lua_debug> ")
 		_ = output.Flush()
 		line, err := input.ReadString('\n')
@@ -579,6 +593,11 @@ func debugConsole(frame Frame) Outcome {
 			}
 		}
 		if loadErr != nil {
+			var luaFailure *Error
+			if errors.As(loadErr, &luaFailure) &&
+				isHostControlFailure(luaFailure) {
+				return frame.sealError(luaFailure)
+			}
 			_, _ = output.WriteString(loadErr.Error())
 			_, _ = output.WriteString("\n")
 			_ = output.Flush()

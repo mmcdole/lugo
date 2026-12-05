@@ -1,5 +1,3 @@
-// Package lua implements the Lua 5.1 language and a compact, typed Go
-// embedding interface.
 package lua
 
 import (
@@ -34,18 +32,6 @@ const (
 	TableKind
 )
 
-var kindNames = [...]string{
-	InvalidKind:  "invalid",
-	NilKind:      "nil",
-	BoolKind:     "boolean",
-	NumberKind:   "number",
-	StringKind:   "string",
-	FunctionKind: "function",
-	UserDataKind: "userdata",
-	ThreadKind:   "thread",
-	TableKind:    "table",
-}
-
 // String returns the Lua type name for kind.
 func (kind Kind) String() string {
 	if int(kind) >= len(kindNames) {
@@ -68,97 +54,6 @@ type Value struct {
 	ref  unsafe.Pointer
 	bits uint64
 }
-
-// slot is the private representation used by registers, tables, and upvalues.
-// A nil pointer denotes a scalar: a number, nil, or a boolean. Numbers store
-// their IEEE-754 bits directly, making the zero slot numeric zero. nil, false,
-// and true occupy the three highest bit patterns, which are negative quiet NaNs
-// with an all-ones payload.
-//
-// No number slot may hold those patterns, nor a NaN that reaches them by
-// negation, abs, or quieting (the only payload-preserving transformations
-// that arithmetic and Go's math package perform). Numbers entering from
-// outside the runtime (host API, reflection, binary chunks) pass through
-// canonicalNumberBits; every other NaN is produced by hardware or math.NaN
-// from numbers that already satisfy the invariant.
-//
-// Keeping scalars pointer-free lets writeSlot and fills update only the bits
-// word when the destination already holds a scalar, so those stores never
-// execute a GC write barrier. Reference slots keep kind tags in their low byte
-// (4..8, or 0 for dead keys), so the reserved patterns never collide with them
-// and nil, boolean, and truth tests need not inspect ref.
-//
-// Public Value uses a real marker pointer so Value{} remains detectably
-// invalid.
-type slot struct {
-	ref  unsafe.Pointer
-	bits uint64
-}
-
-const (
-	nilSlotBits   uint64 = ^uint64(0)
-	falseSlotBits uint64 = ^uint64(0) - 1
-	trueSlotBits  uint64 = ^uint64(0) - 2
-	// Every number slot's bits are below trueSlotBits.
-	firstReservedSlotBits = trueSlotBits
-
-	canonicalNaNBits uint64 = 0x7ff8000000000000
-)
-
-// numberSlot wraps a number produced inside the runtime. Its NaNs, if any,
-// already satisfy the slot invariant.
-func numberSlot(value float64) slot {
-	return slot{bits: math.Float64bits(value)}
-}
-
-// canonicalNumberBits returns bits for a number that may have come from
-// outside the runtime. A NaN whose sign-set, quieted form would collide with a
-// reserved scalar pattern collapses to canonicalNaNBits; other payloads are
-// preserved.
-func canonicalNumberBits(bits uint64) uint64 {
-	if bits|1<<63|1<<51 >= firstReservedSlotBits {
-		return canonicalNaNBits
-	}
-	return bits
-}
-
-// hostNumberSlot wraps a number whose NaN payload is not trusted.
-func hostNumberSlot(value float64) slot {
-	return slot{bits: canonicalNumberBits(math.Float64bits(value))}
-}
-
-func boolSlot(value bool) slot {
-	if value {
-		return slot{bits: trueSlotBits}
-	}
-	return slot{bits: falseSlotBits}
-}
-
-type scalarMarker struct {
-	id byte
-}
-
-var (
-	nilMarker    = scalarMarker{id: 1}
-	falseMarker  = scalarMarker{id: 2}
-	trueMarker   = scalarMarker{id: 3}
-	numberMarker = scalarMarker{id: 4}
-
-	nilMarkerPointer    = unsafe.Pointer(&nilMarker)
-	falseMarkerPointer  = unsafe.Pointer(&falseMarker)
-	trueMarkerPointer   = unsafe.Pointer(&trueMarker)
-	numberMarkerPointer = unsafe.Pointer(&numberMarker)
-
-	nilValue   = Value{ref: nilMarkerPointer, bits: uint64(NilKind)}
-	falseValue = Value{ref: falseMarkerPointer, bits: uint64(BoolKind)}
-	trueValue  = Value{ref: trueMarkerPointer, bits: uint64(BoolKind)}
-	// The interpreter loop and frame fills spell these as slot{bits: ...}
-	// literals: Go loads package variables from memory, but a literal
-	// becomes an immediate.
-	nilSlot   = slot{bits: nilSlotBits}
-	falseSlot = slot{bits: falseSlotBits}
-	trueSlot  = slot{bits: trueSlotBits}
-)
 
 // Nil returns the Lua nil value.
 func Nil() Value {
@@ -256,58 +151,38 @@ func (value Value) AsString() (string, bool) {
 
 // AsTable returns the canonical table and whether value is a table.
 func (value Value) AsTable() (*Table, bool) {
-	if value.Kind() != TableKind {
+	token, ok := value.referenceToken(TableKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != TableKind || token.object == nil {
-		return nil, false
-	}
-	table := (*Table)(token)
-	runtime.KeepAlive(value)
-	return table, true
+	return (*Table)(token), true
 }
 
 // AsFunction returns the canonical function and whether value is a function.
 func (value Value) AsFunction() (*Function, bool) {
-	if value.Kind() != FunctionKind {
+	token, ok := value.referenceToken(FunctionKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != FunctionKind || token.object == nil {
-		return nil, false
-	}
-	function := (*Function)(token)
-	runtime.KeepAlive(value)
-	return function, true
+	return (*Function)(token), true
 }
 
 // AsUserData returns the canonical userdata and whether value is userdata.
 func (value Value) AsUserData() (*UserData, bool) {
-	if value.Kind() != UserDataKind {
+	token, ok := value.referenceToken(UserDataKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != UserDataKind || token.object == nil {
-		return nil, false
-	}
-	data := (*UserData)(token)
-	runtime.KeepAlive(value)
-	return data, true
+	return (*UserData)(token), true
 }
 
 // AsThread returns the canonical thread and whether value is a thread.
 func (value Value) AsThread() (*Thread, bool) {
-	if value.Kind() != ThreadKind {
+	token, ok := value.referenceToken(ThreadKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != ThreadKind || token.object == nil {
-		return nil, false
-	}
-	thread := (*Thread)(token)
-	runtime.KeepAlive(value)
-	return thread, true
+	return (*Thread)(token), true
 }
 
 // SameObject reports reference identity.
@@ -332,6 +207,109 @@ func (value Value) String() string {
 	}
 	return slotFromValue(value).diagnosticString()
 }
+
+var kindNames = [...]string{
+	InvalidKind:  "invalid",
+	NilKind:      "nil",
+	BoolKind:     "boolean",
+	NumberKind:   "number",
+	StringKind:   "string",
+	FunctionKind: "function",
+	UserDataKind: "userdata",
+	ThreadKind:   "thread",
+	TableKind:    "table",
+}
+
+// slot is the private representation used by registers, tables, and upvalues.
+// A nil pointer denotes a scalar: a number, nil, or a boolean. Numbers store
+// their IEEE-754 bits directly, making the zero slot numeric zero. nil, false,
+// and true occupy the three highest bit patterns, which are negative quiet NaNs
+// with an all-ones payload.
+//
+// No number slot may hold those patterns, nor a NaN that reaches them by
+// negation, abs, or quieting (the only payload-preserving transformations
+// that arithmetic and Go's math package perform). Numbers entering from
+// outside the runtime (host API, reflection, binary chunks) pass through
+// canonicalNumberBits; every other NaN is produced by hardware or math.NaN
+// from numbers that already satisfy the invariant.
+//
+// Keeping scalars pointer-free lets writeSlot and fills update only the bits
+// word when the destination already holds a scalar, so those stores never
+// execute a GC write barrier. Reference slots keep kind tags in their low byte
+// (4..8, or 0 for dead keys), so the reserved patterns never collide with them
+// and nil, boolean, and truth tests need not inspect ref.
+//
+// Public Value uses a real marker pointer so Value{} remains detectably
+// invalid.
+type slot struct {
+	ref  unsafe.Pointer
+	bits uint64
+}
+
+const (
+	nilSlotBits   uint64 = ^uint64(0)
+	falseSlotBits uint64 = ^uint64(0) - 1
+	trueSlotBits  uint64 = ^uint64(0) - 2
+	// Every number slot's bits are below trueSlotBits.
+	firstReservedSlotBits = trueSlotBits
+
+	canonicalNaNBits uint64 = 0x7ff8000000000000
+)
+
+// numberSlot wraps a number produced inside the runtime. Its NaNs, if any,
+// already satisfy the slot invariant.
+func numberSlot(value float64) slot {
+	return slot{bits: math.Float64bits(value)}
+}
+
+// canonicalNumberBits returns bits for a number that may have come from
+// outside the runtime. A NaN whose sign-set, quieted form would collide with a
+// reserved scalar pattern collapses to canonicalNaNBits; other payloads are
+// preserved.
+func canonicalNumberBits(bits uint64) uint64 {
+	if bits|1<<63|1<<51 >= firstReservedSlotBits {
+		return canonicalNaNBits
+	}
+	return bits
+}
+
+// hostNumberSlot wraps a number whose NaN payload is not trusted.
+func hostNumberSlot(value float64) slot {
+	return slot{bits: canonicalNumberBits(math.Float64bits(value))}
+}
+
+func boolSlot(value bool) slot {
+	if value {
+		return slot{bits: trueSlotBits}
+	}
+	return slot{bits: falseSlotBits}
+}
+
+type scalarMarker struct {
+	id byte
+}
+
+var (
+	nilMarker    = scalarMarker{id: 1}
+	falseMarker  = scalarMarker{id: 2}
+	trueMarker   = scalarMarker{id: 3}
+	numberMarker = scalarMarker{id: 4}
+
+	nilMarkerPointer    = unsafe.Pointer(&nilMarker)
+	falseMarkerPointer  = unsafe.Pointer(&falseMarker)
+	trueMarkerPointer   = unsafe.Pointer(&trueMarker)
+	numberMarkerPointer = unsafe.Pointer(&numberMarker)
+
+	nilValue   = Value{ref: nilMarkerPointer, bits: uint64(NilKind)}
+	falseValue = Value{ref: falseMarkerPointer, bits: uint64(BoolKind)}
+	trueValue  = Value{ref: trueMarkerPointer, bits: uint64(BoolKind)}
+	// The interpreter loop and frame fills spell these as slot{bits: ...}
+	// literals: Go loads package variables from memory, but a literal
+	// becomes an immediate.
+	nilSlot   = slot{bits: nilSlotBits}
+	falseSlot = slot{bits: falseSlotBits}
+	trueSlot  = slot{bits: trueSlotBits}
+)
 
 func (value slot) diagnosticString() string {
 	switch value.kind() {
@@ -391,11 +369,16 @@ func referenceSlotHeader(value slot) *objectHeader {
 	}
 }
 
-func slotFromUserDataObject(data *userDataObject) slot {
-	if data == nil || data.owner == nil {
-		panic("lua: invalid canonical userdata")
+func (value Value) referenceToken(kind Kind) (*hostToken, bool) {
+	if value.Kind() != kind {
+		return nil, false
 	}
-	return objectSlot(UserDataKind, unsafe.Pointer(data))
+	token := (*hostToken)(value.ref)
+	if token.kind != kind || token.object == nil {
+		return nil, false
+	}
+	runtime.KeepAlive(value)
+	return token, true
 }
 
 func (value Value) objectIdentity() unsafe.Pointer {

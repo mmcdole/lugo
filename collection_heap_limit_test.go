@@ -305,11 +305,45 @@ func TestHeapLimitAppliesOnlyToExecution(t *testing.T) {
 		t.Fatalf("HeapBytes = %d; want the retained string to survive", measured)
 	}
 
+	// Pre-loaded zero-allocation calls must also observe an over-limit heap
+	// immediately after Collect(), without needing fresh allocations.
+	chunk, err := state.LoadString("@preloaded.lua", "return 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.Collect(); err != nil {
+		t.Fatalf("second explicit Collect raised the heap limit: %v", err)
+	}
+	if _, err := state.Call(chunk.Value()); err == nil {
+		t.Fatal("preloaded Call proceeded with the heap already over the limit")
+	} else {
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Category() != LimitError {
+			t.Fatalf("preloaded Call error = %v; want LimitError", err)
+		}
+	}
+
 	// The same over-limit State refuses to execute.
 	if _, err := state.DoString("@run.lua", "return 1"); err == nil {
 		t.Fatal("execution proceeded with the heap already over the limit")
 	} else if !strings.Contains(err.Error(), "heap limit exceeded") {
 		t.Fatalf("execution error = %v", err)
+	}
+}
+
+func TestHeapLimitRestoreAfterFinalizerPreservesLimitRequest(t *testing.T) {
+	control := defaultCollectionControl()
+	control.heapLimit = 1 << 20
+	control.baseline = 2 << 20
+	control.budget = 4 << 20
+	control.debt = 0
+	control.restoreAfterFinalizer()
+	if !control.requested || !control.runnable {
+		t.Fatalf(
+			"restoreAfterFinalizer cleared over-limit request: requested=%v runnable=%v",
+			control.requested,
+			control.runnable,
+		)
 	}
 }
 

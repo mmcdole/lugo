@@ -7,10 +7,9 @@ import (
 )
 
 const (
-	defaultIOReadLimit     = maximumConstructedStringBytes
-	maximumIONumberBytes   = 64 << 10
-	ioReadContextPollBytes = 64 << 10
-	maximumIOReadSlack     = 4 << 10
+	defaultIOReadLimit   = maximumConstructedStringBytes
+	maximumIONumberBytes = 64 << 10
+	maximumIOReadSlack   = 4 << 10
 )
 
 var (
@@ -787,8 +786,8 @@ func compactIOReadBuffer(text []byte) []byte {
 // recorded while bufio prefetched its data. Taking the failure here prevents
 // the same Reader error from poisoning a later operation.
 func (engine *ioReadEngine) finish(err error) error {
-	if err != nil {
-		if luaFailure, ok := err.(*Error); ok &&
+	if err != nil && err != io.EOF {
+		if luaFailure, ok := asLuaError(err); ok &&
 			luaFailure.Category() == ContextError {
 			return luaFailure
 		}

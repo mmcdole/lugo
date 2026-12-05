@@ -1,4 +1,7 @@
-package lua
+// Package hostos provides self-contained host operating-system helpers used
+// by Lua's os and io libraries: process CPU time, strftime date formatting,
+// and shell/pipe child processes.
+package hostos
 
 import (
 	"context"
@@ -8,33 +11,47 @@ import (
 	"sync"
 )
 
-type processResult struct {
-	state   *os.ProcessState
-	waitErr error
+// ProcessResult holds the completion state published by a ChildProcess waiter.
+type ProcessResult struct {
+	State   *os.ProcessState
+	WaitErr error
 }
 
-type processPipeDirection uint8
+// PipeDirection selects which standard stream OpenShellPipe connects to the
+// caller's pipe.
+type PipeDirection uint8
 
 const (
-	processPipeRead processPipeDirection = iota
-	processPipeWrite
+	PipeRead PipeDirection = iota
+	PipeWrite
 )
 
-// childProcess owns one started command-processor root and the result
+// ChildProcess owns one started command-processor root and the result
 // published by the only goroutine allowed to call Wait. That waiter retains
 // the exec.Cmd until the root exits because Cmd.Wait owns os/exec's process
-// bookkeeping. It retains no State, Lua value, or operation context.
-type childProcess struct {
+// bookkeeping. It retains no Lua state or operation context.
+type ChildProcess struct {
 	process       *os.Process
 	done          chan struct{}
-	result        processResult
+	result        ProcessResult
 	terminateOnce sync.Once
 }
 
-// executeHostShell runs one command through the platform's ordinary command
+// NewCompletedProcess returns a ChildProcess whose wait has already published
+// result. Intended for deterministic unit testing of process-file teardown.
+func NewCompletedProcess(result ProcessResult) *ChildProcess {
+	done := make(chan struct{})
+	close(done)
+	return &ChildProcess{
+		done:   done,
+		result: result,
+	}
+}
+
+// ExecuteShell runs one command through the platform's ordinary command
 // processor. It inherits process descriptors, environment, and working
-// directory rather than the State's potentially virtual stream endpoints.
-func executeHostShell(
+// directory rather than any virtual stream endpoints.
+func ExecuteShell(
 	ctx context.Context,
 	command string,
 ) (status int, cancelled bool) {
@@ -50,7 +67,7 @@ func executeHostShell(
 		}
 	}
 
-	cmd, err := newHostShellCommand(command)
+	cmd, err := NewShellCommand(command)
 	if err != nil {
 		return -1, false
 	}
@@ -59,13 +76,13 @@ func executeHostShell(
 	cmd.Stderr = os.Stderr
 	if done == nil {
 		err := cmd.Run()
-		return completedProcessStatus(processResult{
-			state:   cmd.ProcessState,
-			waitErr: err,
+		return completedProcessStatus(ProcessResult{
+			State:   cmd.ProcessState,
+			WaitErr: err,
 		}), false
 	}
 
-	process, err := startChildProcess(cmd)
+	process, err := StartChildProcess(cmd)
 	if err != nil {
 		if done != nil {
 			select {
@@ -76,24 +93,24 @@ func executeHostShell(
 		}
 		return -1, false
 	}
-	result, cancelled := process.wait(ctx)
+	result, cancelled := process.Wait(ctx)
 	if cancelled {
 		return -1, true
 	}
 	return completedProcessStatus(result), false
 }
 
-// openHostShellPipe starts a shell with one standard descriptor connected to
-// a manually owned pipe. Using os.Pipe lets the permanent waiter call
-// exec.Cmd.Wait immediately while Lua operates on the parent descriptor;
+// OpenShellPipe starts a shell with one standard descriptor connected to a
+// manually owned pipe. Using os.Pipe lets the permanent waiter call
+// exec.Cmd.Wait immediately while the caller operates on the parent descriptor;
 // os/exec does not need a copying goroutine.
-func openHostShellPipe(
+func OpenShellPipe(
 	ctx context.Context,
 	command string,
-	direction processPipeDirection,
+	direction PipeDirection,
 ) (
 	*os.File,
-	*childProcess,
+	*ChildProcess,
 	error,
 	bool,
 ) {
@@ -108,7 +125,7 @@ func openHostShellPipe(
 		}
 	}
 
-	cmd, err := newHostShellCommand(command)
+	cmd, err := NewShellCommand(command)
 	if err != nil {
 		return nil, nil, err, false
 	}
@@ -122,9 +139,9 @@ func openHostShellPipe(
 	cmd.Stderr = os.Stderr
 	parent, child := reader, writer
 	switch direction {
-	case processPipeRead:
+	case PipeRead:
 		cmd.Stdout = child
-	case processPipeWrite:
+	case PipeWrite:
 		parent, child = writer, reader
 		cmd.Stdin = child
 	default:
@@ -133,7 +150,7 @@ func openHostShellPipe(
 		return nil, nil, os.ErrInvalid, false
 	}
 
-	process, startErr := startChildProcess(cmd)
+	process, startErr := StartChildProcess(cmd)
 	childCloseErr := child.Close()
 	if startErr != nil {
 		_ = parent.Close()
@@ -141,7 +158,7 @@ func openHostShellPipe(
 	}
 	if childCloseErr != nil {
 		_ = parent.Close()
-		process.terminateAndWait()
+		process.TerminateAndWait()
 		return nil, nil, childCloseErr, false
 	}
 
@@ -149,7 +166,7 @@ func openHostShellPipe(
 		select {
 		case <-done:
 			_ = parent.Close()
-			process.terminateAndWait()
+			process.TerminateAndWait()
 			return nil, nil, nil, true
 		default:
 		}
@@ -157,35 +174,35 @@ func openHostShellPipe(
 	return parent, process, nil, false
 }
 
-func completedProcessStatus(result processResult) int {
-	if processWaitError(result) != nil {
+func completedProcessStatus(result ProcessResult) int {
+	if WaitError(result) != nil {
 		return -1
 	}
-	return hostProcessStatus(result.state)
+	return ProcessStatus(result.State)
 }
 
-// processWaitError reports only infrastructure failure. exec.Cmd.Wait returns
+// WaitError reports only infrastructure failure. exec.Cmd.Wait returns
 // ExitError for an ordinary nonzero or signalled child, so a published process
 // state makes that error normal completion.
-func processWaitError(result processResult) error {
-	if result.state != nil {
-		if result.waitErr == nil {
+func WaitError(result ProcessResult) error {
+	if result.State != nil {
+		if result.WaitErr == nil {
 			return nil
 		}
 		var exitError *exec.ExitError
-		if errors.As(result.waitErr, &exitError) {
+		if errors.As(result.WaitErr, &exitError) {
 			return nil
 		}
 	}
-	if result.waitErr != nil {
-		return result.waitErr
+	if result.WaitErr != nil {
+		return result.WaitErr
 	}
 	return os.ErrProcessDone
 }
 
-func startChildProcess(
-	cmd *exec.Cmd,
-) (*childProcess, error) {
+// StartChildProcess starts cmd and launches its single permanent reaper
+// goroutine.
+func StartChildProcess(cmd *exec.Cmd) (*ChildProcess, error) {
 	if cmd == nil {
 		return nil, os.ErrInvalid
 	}
@@ -193,23 +210,24 @@ func startChildProcess(
 		return nil, err
 	}
 
-	process := &childProcess{
+	process := &ChildProcess{
 		process: cmd.Process,
 		done:    make(chan struct{}),
 	}
 	go func(command *exec.Cmd) {
-		process.result.waitErr = command.Wait()
-		process.result.state = command.ProcessState
+		process.result.WaitErr = command.Wait()
+		process.result.State = command.ProcessState
 		close(process.done)
 	}(cmd)
 	return process, nil
 }
 
-func (process *childProcess) wait(
+// Wait blocks until process exits or ctx is cancelled.
+func (process *ChildProcess) Wait(
 	ctx context.Context,
-) (processResult, bool) {
+) (ProcessResult, bool) {
 	if process == nil {
-		return processResult{}, false
+		return ProcessResult{}, false
 	}
 	if ctx == nil || ctx.Done() == nil {
 		<-process.done
@@ -226,30 +244,32 @@ func (process *childProcess) wait(
 			return process.result, false
 		default:
 		}
-		process.terminate()
+		process.Terminate()
 		<-process.done
 		return process.result, true
 	}
 }
 
-// abandon terminates the command-processor root without blocking. The
+// Abandon terminates the command-processor root without blocking. The
 // permanent waiter still reaps it after it exits.
-func (process *childProcess) abandon() {
+func (process *ChildProcess) Abandon() {
 	if process != nil {
-		process.terminate()
+		process.Terminate()
 	}
 }
 
-func (process *childProcess) terminateAndWait() processResult {
+// TerminateAndWait kills the child process and waits for the reaper goroutine.
+func (process *ChildProcess) TerminateAndWait() ProcessResult {
 	if process == nil {
-		return processResult{}
+		return ProcessResult{}
 	}
-	process.terminate()
+	process.Terminate()
 	<-process.done
 	return process.result
 }
 
-func (process *childProcess) terminate() {
+// Terminate signals the child process to exit at most once.
+func (process *ChildProcess) Terminate() {
 	if process == nil || process.process == nil {
 		return
 	}

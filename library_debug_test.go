@@ -2,6 +2,7 @@ package lua
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -741,4 +742,73 @@ func runDebugLua51Case(t *testing.T, source string) string {
 func sameTestObject(left, right Value) bool {
 	same, applicable := left.SameObject(right)
 	return applicable && same
+}
+
+func TestDebugTracebackHandlesMassiveTailCallsInBoundedTime(t *testing.T) {
+	state := newStateWithDebug(t, Options{})
+	defer state.Close()
+
+	// Directly simulate a frame that accumulated 100M tail calls and verify
+	// debug.traceback elides the middle in O(1) memory and time.
+	fn, err := state.NewNativeFunction(func(frame Frame) Outcome {
+		if len(frame.thread.frames) >= 2 {
+			frame.thread.frames[len(frame.thread.frames)-2].tailCalls = 100_000_000
+		}
+		tb, err := frame.State().RawGlobal("debug")
+		if err != nil {
+			frame.ThrowError(err)
+		}
+		dbg, _ := tb.AsTable()
+		res, err := frame.CallOne(dbg.RawGetString("traceback"))
+		if err != nil {
+			frame.ThrowError(err)
+		}
+		return frame.ReturnValue(res)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetGlobal("probe", fn.Value()); err != nil {
+		t.Fatal(err)
+	}
+	res, err := state.DoString("@tail.lua", "return probe()")
+	if err != nil {
+		t.Fatal(err)
+	}
+	trace, ok := res[0].AsString()
+	if !ok || !strings.Contains(trace, "\n\t...") || !strings.Contains(trace, "(tail call)") {
+		t.Fatalf("unexpected tail-call traceback:\n%s", trace)
+	}
+}
+
+func TestDebugConsoleStopsOnHostControlFailure(t *testing.T) {
+	var stderr bytes.Buffer
+	state := newStateWithDebug(t, Options{
+		Stdin:  strings.NewReader("os_work()\ncont\n"),
+		Stderr: &stderr,
+	})
+	defer state.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	work, err := state.NewNativeFunction(func(frame Frame) Outcome {
+		cancel()
+		return frame.Return()
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetGlobal("os_work", work.Value()); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SetContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = state.RemoveContext() }()
+
+	_, err = state.DoString("@dbg.lua", "debug.debug()")
+	var failure *Error
+	if !errors.As(err, &failure) || failure.Category() != ContextError {
+		t.Fatalf("debug.debug() after cancel = %#v; want ContextError", err)
+	}
 }

@@ -12,6 +12,7 @@ import (
 const (
 	defaultStreamBufferBytes = 8 << 10
 	maximumStreamBufferBytes = 64 << 20
+	ioReadContextPollBytes   = 64 << 10
 )
 
 type streamBufferMode uint8
@@ -257,6 +258,20 @@ func (endpoint *inputEndpoint) remainingRegularBytes() (int64, bool) {
 		remaining = unread
 	}
 	return remaining, true
+}
+
+// resetReadAhead makes the next read start at the underlying stream's current
+// position while retaining the lazily allocated bufio storage for reuse.
+func (endpoint *inputEndpoint) resetReadAhead() {
+	if endpoint == nil {
+		return
+	}
+	if endpoint.buffered != nil {
+		endpoint.buffered.Reset(&endpoint.source)
+	}
+	endpoint.source.pending = nil
+	endpoint.source.deferred = nil
+	endpoint.source.replay = nil
 }
 
 // takeFailure transfers ownership of one deferred Reader error to one logical
@@ -563,8 +578,9 @@ func (recorder *readFailureRecorder) hasPendingContextFailure() bool {
 	if recorder == nil || recorder.pending == nil {
 		return false
 	}
-	failure, ok := recorder.pending.cause.(*Error)
-	return ok && failure.Category() == ContextError
+	var failure *Error
+	return errors.As(recorder.pending.cause, &failure) &&
+		failure.Category() == ContextError
 }
 
 func (recorder *readFailureRecorder) Read(

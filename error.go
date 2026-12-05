@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -150,6 +151,22 @@ func (err *Error) Value() Value {
 	return err.value
 }
 
+// Category returns the broad error category.
+func (err *Error) Category() ErrorCategory {
+	if err == nil {
+		return RuntimeError
+	}
+	return err.category
+}
+
+// Traceback returns an owned copy of the traceback.
+func (err *Error) Traceback() []TraceFrame {
+	if err == nil || len(err.traceback) == 0 {
+		return nil
+	}
+	return append([]TraceFrame(nil), err.traceback...)
+}
+
 func (err *Error) valueSlot() (slot, bool) {
 	if err == nil {
 		return slot{}, false
@@ -197,26 +214,28 @@ func (err *Error) exposeValue() *Error {
 }
 
 func exposeLuaError(err error) error {
-	if failure, ok := err.(*Error); ok {
+	if failure, ok := asLuaError(err); ok {
 		failure.exposeValue()
 	}
 	return err
 }
 
-// Category returns the broad error category.
-func (err *Error) Category() ErrorCategory {
+func asLuaError(err error) (*Error, bool) {
 	if err == nil {
-		return RuntimeError
+		return nil, false
 	}
-	return err.category
+	if failure, ok := err.(*Error); ok {
+		return failure, true
+	}
+	return asWrappedLuaError(err)
 }
 
-// Traceback returns an owned copy of the traceback.
-func (err *Error) Traceback() []TraceFrame {
-	if err == nil || len(err.traceback) == 0 {
-		return nil
+func asWrappedLuaError(err error) (*Error, bool) {
+	var failure *Error
+	if errors.As(err, &failure) {
+		return failure, true
 	}
-	return append([]TraceFrame(nil), err.traceback...)
+	return nil, false
 }
 
 func newSourceSyntaxError(

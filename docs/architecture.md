@@ -15,14 +15,14 @@ are grouped by responsibility:
 | `lexer*`, `parser.go`, `compiler*` | Source input, parsing, register allocation, and instruction emission |
 | `prototype.go`, `opcode.go`, `verify.go`, `chunk.go` | Immutable code, instruction representation, verification, and binary chunks |
 | `state.go`, `ownership.go`, `value.go` | Runtime lifecycle, host ownership and admission, and value representation |
-| `function.go`, `coroutine.go`, `userdata*` | Runtime objects and their owning handles |
+| `function.go`, `coroutine.go`, `userdata.go` | Runtime objects and their owning handles |
 | `table.go`, `table_storage.go`, `table_store.go`, `table_tree.go` | Table API and raw readers, mutation and array layout, hashed records, and Go tree conversion |
 | `call_api.go`, `call_frames.go`, `call_native.go`, `protected.go` | Host entry, activation layout, callback reentry, and protected execution checkpoints |
 | `native.go`, `native_frame.go` | Native construction/dispatch and borrowed callback access/results |
 | `execute*`, `operation.go`, `metamethod.go` | Instruction execution and specialized call transitions, host Lua operations, and metamethod selection |
 | `collection.go`, `collection_control.go`, `collection_finalizer.go`, `collection_heap.go` | Object tracing/sweeping, scheduling and limits, finalizer execution, and retained heap accounting |
 | `load*`, `script_loader.go`, `debug.go`, `error.go` | Loading, script access, inspection, and failures |
-| `library*`, `io*`, `stream.go`, `process*`, `resource.go` | Standard libraries and native IO/resource machinery |
+| `library*`, `stream.go`, `resource.go`, `internal/hostos/` | Standard libraries, stream/resource machinery, and platform OS helpers |
 
 Platform-specific files remain separate because their build constraints select
 different implementations. Small ordinary helpers belong with the subsystem

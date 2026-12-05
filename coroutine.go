@@ -11,6 +11,34 @@ import (
 // the coroutine interface.
 var ErrMainThread = errors.New("lua: main thread cannot be resumed")
 
+// ThreadStatus describes a Thread's execution state.
+type ThreadStatus uint8
+
+const (
+	// ThreadReady identifies a Thread that has not started or is idle.
+	ThreadReady ThreadStatus = iota
+	// ThreadRunning identifies the currently executing Thread.
+	ThreadRunning
+	// ThreadNormal identifies a coroutine waiting for a coroutine it resumed.
+	ThreadNormal
+	// ThreadSuspended identifies a coroutine stopped at yield.
+	ThreadSuspended
+	// ThreadDead identifies a coroutine that returned or failed.
+	ThreadDead
+	// ThreadClosed identifies a Thread whose State has closed.
+	ThreadClosed
+)
+
+// Thread is an opaque owning handle for a Lua thread.
+//
+// Repeated publication of the same live Lua thread returns the same handle
+// pointer. Execution slots retain the compact thread directly and do not pass
+// through this handle. Resume operations must be serialized with every other
+// operation on the owning State.
+//
+// A Thread must not be copied after first use. Retain and pass its pointer.
+type Thread hostToken
+
 // NewThread constructs a suspended coroutine whose first resume invokes
 // callable.
 //
@@ -35,50 +63,6 @@ func (state *State) NewThread(callable Value) (*Thread, error) {
 	thread := state.constructThread(compact)
 	runtime.KeepAlive(callable)
 	return thread.owningHandle(), nil
-}
-
-func (state *State) newThreadObject(callable slot) (*threadObject, error) {
-	if err := state.checkOpen(); err != nil {
-		return nil, err
-	}
-	if err := state.runtime.acceptSlot(callable); err != nil {
-		return nil, err
-	}
-	if err := state.validateThreadCallable(callable); err != nil {
-		return nil, err
-	}
-	return state.constructThread(callable), nil
-}
-
-func (state *State) validateThreadCallable(callable slot) error {
-	parent := state.currentThread()
-	if _, direct := functionSlot(callable); !direct &&
-		callMetamethodFunction(parent, callable) == nil {
-		message := fmt.Sprintf(
-			"attempt to call a %s value",
-			callable.kind(),
-		)
-		return newCoroutineFailure(state, message)
-	}
-	return nil
-}
-
-func (state *State) constructThread(callable slot) *threadObject {
-	parent := state.currentThread()
-	capacity := 16
-	if capacity > state.options.MaxValues {
-		capacity = state.options.MaxValues
-	}
-	thread := &threadObject{
-		state:   state,
-		globals: parent.globals,
-		values:  make([]slot, 1, capacity),
-		top:     1,
-		status:  ThreadSuspended,
-	}
-	writeSlot(&thread.values[0], callable)
-	state.registerThread(thread)
-	return thread
 }
 
 // Resume starts or continues a suspended coroutine.
@@ -164,6 +148,88 @@ func (thread *Thread) ResumeInto(
 	}
 	runtime.KeepAlive(thread)
 	return run.count, run.status, nil
+}
+
+// Value returns the owning Lua value for thread.
+func (thread *Thread) Value() Value {
+	return thread.token().owningValue(ThreadKind)
+}
+
+// State returns the State that owns thread.
+func (thread *Thread) State() *State {
+	object := thread.runtimeObject()
+	if object == nil {
+		return nil
+	}
+	state := object.state
+	runtime.KeepAlive(thread)
+	return state
+}
+
+// Status returns thread's current status.
+func (thread *Thread) Status() ThreadStatus {
+	object := thread.runtimeObject()
+	if object == nil {
+		return ThreadClosed
+	}
+	status := object.currentStatus()
+	runtime.KeepAlive(thread)
+	return status
+}
+
+// IsMain reports whether thread is its State's main thread.
+func (thread *Thread) IsMain() bool {
+	object := thread.runtimeObject()
+	if object == nil {
+		return false
+	}
+	main := object.isMain()
+	runtime.KeepAlive(thread)
+	return main
+}
+
+func (state *State) newThreadObject(callable slot) (*threadObject, error) {
+	if err := state.checkOpen(); err != nil {
+		return nil, err
+	}
+	if err := state.runtime.acceptSlot(callable); err != nil {
+		return nil, err
+	}
+	if err := state.validateThreadCallable(callable); err != nil {
+		return nil, err
+	}
+	return state.constructThread(callable), nil
+}
+
+func (state *State) validateThreadCallable(callable slot) error {
+	parent := state.currentThread()
+	if _, direct := functionSlot(callable); !direct &&
+		callMetamethodFunction(parent, callable) == nil {
+		message := fmt.Sprintf(
+			"attempt to call a %s value",
+			callable.kind(),
+		)
+		return newCoroutineFailure(state, message)
+	}
+	return nil
+}
+
+func (state *State) constructThread(callable slot) *threadObject {
+	parent := state.currentThread()
+	capacity := 16
+	if capacity > state.options.MaxValues {
+		capacity = state.options.MaxValues
+	}
+	thread := &threadObject{
+		state:   state,
+		globals: parent.globals,
+		values:  make([]slot, 1, capacity),
+		top:     1,
+		status:  ThreadSuspended,
+	}
+	writeSlot(&thread.values[0], callable)
+	state.registerThread(thread)
+	return thread
 }
 
 type resumeArguments struct {
@@ -587,34 +653,6 @@ func newCoroutineFailure(state *State, message string) *Error {
 	}
 }
 
-// ThreadStatus describes a Thread's execution state.
-type ThreadStatus uint8
-
-const (
-	// ThreadReady identifies a Thread that has not started or is idle.
-	ThreadReady ThreadStatus = iota
-	// ThreadRunning identifies the currently executing Thread.
-	ThreadRunning
-	// ThreadNormal identifies a coroutine waiting for a coroutine it resumed.
-	ThreadNormal
-	// ThreadSuspended identifies a coroutine stopped at yield.
-	ThreadSuspended
-	// ThreadDead identifies a coroutine that returned or failed.
-	ThreadDead
-	// ThreadClosed identifies a Thread whose State has closed.
-	ThreadClosed
-)
-
-// Thread is an opaque owning handle for a Lua thread.
-//
-// Repeated publication of the same live Lua thread returns the same handle
-// pointer. Execution slots retain the compact thread directly and do not pass
-// through this handle. Resume operations must be serialized with every other
-// operation on the owning State.
-//
-// A Thread must not be copied after first use. Retain and pass its pointer.
-type Thread hostToken
-
 type threadObject struct {
 	objectHeader
 	state             *State
@@ -633,32 +671,12 @@ type threadObject struct {
 	flags             threadFlags
 }
 
-// Value returns the owning Lua value for thread.
-func (thread *Thread) Value() Value {
-	token := thread.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != ThreadKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(ThreadKind)}
-	runtime.KeepAlive(thread)
-	return value
-}
-
 func (thread *Thread) token() *hostToken {
 	return (*hostToken)(thread)
 }
 
 func (thread *Thread) runtimeObject() *threadObject {
-	token := thread.token()
-	if token == nil ||
-		token.kind != ThreadKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*threadObject)(token.object)
+	return (*threadObject)(thread.token().objectPointer(ThreadKind))
 }
 
 func (thread *threadObject) owningHandle() *Thread {
@@ -695,28 +713,6 @@ func threadHandleFromSlot(value slot) *Thread {
 	return threadObjectFromSlot(value).owningHandle()
 }
 
-// State returns the State that owns thread.
-func (thread *Thread) State() *State {
-	object := thread.runtimeObject()
-	if object == nil {
-		return nil
-	}
-	state := object.state
-	runtime.KeepAlive(thread)
-	return state
-}
-
-// Status returns thread's current status.
-func (thread *Thread) Status() ThreadStatus {
-	object := thread.runtimeObject()
-	if object == nil {
-		return ThreadClosed
-	}
-	status := object.currentStatus()
-	runtime.KeepAlive(thread)
-	return status
-}
-
 func (thread *threadObject) currentStatus() ThreadStatus {
 	if thread == nil ||
 		thread.owner == nil ||
@@ -724,15 +720,4 @@ func (thread *threadObject) currentStatus() ThreadStatus {
 		return ThreadClosed
 	}
 	return thread.status
-}
-
-// IsMain reports whether thread is its State's main thread.
-func (thread *Thread) IsMain() bool {
-	object := thread.runtimeObject()
-	if object == nil {
-		return false
-	}
-	main := object.isMain()
-	runtime.KeepAlive(thread)
-	return main
 }

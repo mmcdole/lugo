@@ -136,6 +136,12 @@ func (thread *threadObject) tryCompleteFixedLuaReturn(
 		int(thread.continuations[count-1].frameDepth) == postDepth {
 		return false
 	}
+	if budget := thread.contextBudget; budget != 0 {
+		if budget == 1 {
+			return false
+		}
+		thread.contextBudget = budget - 1
+	}
 	caller := thread.frames[postDepth-1]
 	thread.completeLuaReturn(
 		int(frame.base)+code.a(),

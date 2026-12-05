@@ -208,8 +208,9 @@ func (state *State) loadNamedSourcePrototype(
 ) (*Prototype, error) {
 	reader, err := state.scriptLoader.open(ctx, path, control)
 	if err != nil {
-		if _, hostFailure := err.(*Error); hostFailure {
-			return nil, err
+		var hostFailure *Error
+		if errors.As(err, &hostFailure) {
+			return nil, hostFailure
 		}
 		return nil, &fileLoadError{
 			operation: "open",
@@ -252,8 +253,9 @@ func loadFileEndpointPrototype(
 		if readFailure := endpoint.takeFailure(); readFailure != nil {
 			err = readFailure
 		}
-		if _, luaFailure := err.(*Error); luaFailure {
-			return nil, err
+		var luaFailure *Error
+		if errors.As(err, &luaFailure) {
+			return nil, luaFailure
 		}
 		return nil, &fileLoadError{
 			operation: "read",

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 type ioCloseTrackingWriter struct {
@@ -249,13 +251,9 @@ func TestProcessFileCloseReportsEveryInfrastructureFailure(t *testing.T) {
 	if err := writeFileString(&output, "pending"); err != nil {
 		t.Fatal(err)
 	}
-	process := &childProcess{
-		done: make(chan struct{}),
-		result: processResult{
-			waitErr: syscall.ECHILD,
-		},
-	}
-	close(process.done)
+	process := hostos.NewCompletedProcess(hostos.ProcessResult{
+		WaitErr: syscall.ECHILD,
+	})
 	handle := &fileHandle{
 		output:  &output,
 		closer:  probe,
@@ -311,13 +309,9 @@ func TestProcessFileNonExplicitReleaseDiscardsBufferedOutput(
 					probe.writes,
 				)
 			}
-			process := &childProcess{
-				done: make(chan struct{}),
-				result: processResult{
-					state: &os.ProcessState{},
-				},
-			}
-			close(process.done)
+			process := hostos.NewCompletedProcess(hostos.ProcessResult{
+				State: &os.ProcessState{},
+			})
 			handle := &fileHandle{
 				output:  &output,
 				closer:  probe,
@@ -391,7 +385,7 @@ return absentOK,absentMessage,commandOK,commandMessage,
 			t.Fatalf("popen argument result %d = %v", index, results[index])
 		}
 	}
-	if hostPopenSupported() {
+	if hostos.PopenSupported() {
 		assertTestValues(
 			t,
 			[]Value{

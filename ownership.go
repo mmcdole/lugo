@@ -56,7 +56,8 @@ func (directory *hostDirectory) publish(
 	defer directory.mutex.Unlock()
 
 	key := weak.Make(header)
-	if reference, found := directory.entries[key]; found {
+	reference, found := directory.entries[key]
+	if found {
 		if existing := reference.Value(); existing != nil {
 			if existing.owner != header.owner ||
 				existing.kind != kind ||
@@ -75,7 +76,7 @@ func (directory *hostDirectory) publish(
 		object: object,
 		kind:   kind,
 	}
-	if _, found := directory.entries[key]; !found {
+	if !found {
 		directory.keys = append(directory.keys, key)
 	}
 	directory.entries[key] = weak.Make(token)
@@ -164,40 +165,42 @@ type runtimeState struct {
 }
 
 func (state *State) acceptTable(table *Table) (*tableObject, error) {
-	token := table.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.kind != TableKind ||
-		token.object == nil {
-		return nil, ErrInvalidValue
+	object, err := state.acceptToken(table.token(), TableKind)
+	if err != nil {
+		return nil, err
 	}
-	if token.owner != state.runtime {
-		return nil, ErrForeignValue
-	}
-	object := (*tableObject)(token.object)
 	runtime.KeepAlive(table)
-	return object, nil
+	return (*tableObject)(object), nil
 }
 
 func (state *State) acceptFunction(
 	function *Function,
 ) (*functionObject, error) {
+	object, err := state.acceptToken(function.token(), FunctionKind)
+	if err != nil {
+		return nil, err
+	}
+	runtime.KeepAlive(function)
+	return (*functionObject)(object), nil
+}
+
+func (state *State) acceptToken(
+	token *hostToken,
+	kind Kind,
+) (unsafe.Pointer, error) {
 	if err := state.checkOpen(); err != nil {
 		return nil, err
 	}
-	token := function.token()
 	if token == nil ||
 		token.owner == nil ||
-		token.kind != FunctionKind ||
+		token.kind != kind ||
 		token.object == nil {
 		return nil, ErrInvalidValue
 	}
 	if token.owner != state.runtime {
 		return nil, ErrForeignValue
 	}
-	object := (*functionObject)(token.object)
-	runtime.KeepAlive(function)
-	return object, nil
+	return token.object, nil
 }
 
 func (rt *runtimeState) accept(value Value) error {
@@ -259,4 +262,23 @@ type hostToken struct {
 	owner  *runtimeState
 	object unsafe.Pointer
 	kind   Kind
+}
+
+func (token *hostToken) owningValue(kind Kind) Value {
+	if token == nil ||
+		token.owner == nil ||
+		token.object == nil ||
+		token.kind != kind {
+		return Value{}
+	}
+	value := Value{ref: unsafe.Pointer(token), bits: uint64(kind)}
+	runtime.KeepAlive(token)
+	return value
+}
+
+func (token *hostToken) objectPointer(kind Kind) unsafe.Pointer {
+	if token == nil || token.kind != kind || token.object == nil {
+		return nil
+	}
+	return token.object
 }

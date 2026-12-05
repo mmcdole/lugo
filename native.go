@@ -7,19 +7,8 @@ import (
 	"slices"
 )
 
-const (
-	maxNativeCaptures  = 255
-	maxNativeCallDepth = 200
-	nativeTerminalBit  = uint64(1) << 63
-	nativeTokenMask    = nativeTerminalBit - 1
-)
-
 // ErrInvalidNativeFunction reports construction with a nil native entry.
 var ErrInvalidNativeFunction = errors.New("lua: native function is nil")
-
-var errNativeCaptureLimit = errors.New(
-	"lua: native function capture limit exceeded",
-)
 
 // NativeFunc is a Go function callable by Lua.
 //
@@ -35,15 +24,6 @@ var errNativeCaptureLimit = errors.New(
 // The Throw* methods are the protected Lua-error paths, while Yield* outcomes
 // suspend a yieldable coroutine.
 type NativeFunc func(Frame) Outcome
-
-type nativeOutcomeKind uint8
-
-const (
-	nativeOutcomeInvalid nativeOutcomeKind = iota
-	nativeOutcomeReturn
-	nativeOutcomeError
-	nativeOutcomeYield
-)
 
 // Outcome is the terminal result of a NativeFunc.
 //
@@ -98,6 +78,82 @@ func (state *State) NewNativeFunction(
 	)
 	return function.owningHandle(), nil
 }
+
+// SetFunctions installs native functions into table.
+//
+// SetFunctions validates the State, table, and every function before changing
+// table, so a validation failure never leaves a partial installation. Existing
+// fields with matching names are replaced.
+func (state *State) SetFunctions(
+	table *Table,
+	functions map[string]NativeFunc,
+) error {
+	if err := state.checkOpen(); err != nil {
+		return err
+	}
+	target, err := state.acceptTable(table)
+	if err != nil {
+		return err
+	}
+
+	names := make([]string, 0, len(functions))
+	for name, entry := range functions {
+		if entry == nil {
+			return fmt.Errorf(
+				"lua: function %q: %w",
+				name,
+				ErrInvalidNativeFunction,
+			)
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	if len(names) == 0 {
+		runtime.KeepAlive(table)
+		return nil
+	}
+
+	environment := state.constructionEnvironment()
+	created := make([]*functionObject, len(names))
+	for index, name := range names {
+		created[index] = newNativeFunctionOwned(
+			state,
+			environment,
+			functions[name],
+			nil,
+		)
+	}
+	for index, name := range names {
+		if err := target.rawSetStringSlot(
+			name,
+			slotFromFunctionObject(created[index]),
+		); err != nil {
+			panic("lua: validated SetFunctions installation failed")
+		}
+	}
+	runtime.KeepAlive(table)
+	return nil
+}
+
+const (
+	maxNativeCaptures  = 255
+	maxNativeCallDepth = 200
+	nativeTerminalBit  = uint64(1) << 63
+	nativeTokenMask    = nativeTerminalBit - 1
+)
+
+var errNativeCaptureLimit = errors.New(
+	"lua: native function capture limit exceeded",
+)
+
+type nativeOutcomeKind uint8
+
+const (
+	nativeOutcomeInvalid nativeOutcomeKind = iota
+	nativeOutcomeReturn
+	nativeOutcomeError
+	nativeOutcomeYield
+)
 
 func (state *State) newNativeFunctionObject(
 	entry NativeFunc,
@@ -173,19 +229,20 @@ func invokeNativeCall(thread *threadObject) (failure *Error) {
 			recovered := recover()
 			if thrown, ok := recovered.(nativeThrow); ok &&
 				thrown.token == token {
-				// Mirror the returned-error path, whose outcome this
-				// already is: the frames stay for the failure to unwind,
-				// and a pending exit outranks the callback's failure.
-				// One divergence: the returned path polls the context
-				// after the callback, so an expired context overrides
-				// the callback's error there but not here. The next
-				// instruction-level poll fires the same ContextError, so
-				// the difference is a few instructions of visibility,
-				// not outcome.
+				// Mirror the returned-error path: the frames stay for the
+				// failure to unwind, a pending exit outranks the callback's
+				// failure, and an expired context overrides ordinary throws.
 				callbackReturned = true
 				failure = thrown.outcome.failure
 				if pending := thread.state.execution.pendingExit; pending != nil {
 					failure = pending
+				} else if thread.contextBudget != 0 &&
+					failure.category != ExitError {
+					if ctxFailure := pollExecutionContext(
+						thread,
+					); ctxFailure != nil {
+						failure = ctxFailure
+					}
 				}
 			} else {
 				propagate = recovered
@@ -293,60 +350,4 @@ func newNativeRuntimeError(thread *threadObject, message string) *Error {
 		description: message,
 		category:    RuntimeError,
 	}
-}
-
-// SetFunctions installs native functions into table.
-//
-// SetFunctions validates the State, table, and every function before changing
-// table, so a validation failure never leaves a partial installation. Existing
-// fields with matching names are replaced.
-func (state *State) SetFunctions(
-	table *Table,
-	functions map[string]NativeFunc,
-) error {
-	if err := state.checkOpen(); err != nil {
-		return err
-	}
-	target, err := state.acceptTable(table)
-	if err != nil {
-		return err
-	}
-
-	names := make([]string, 0, len(functions))
-	for name, entry := range functions {
-		if entry == nil {
-			return fmt.Errorf(
-				"lua: function %q: %w",
-				name,
-				ErrInvalidNativeFunction,
-			)
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	if len(names) == 0 {
-		runtime.KeepAlive(table)
-		return nil
-	}
-
-	environment := state.constructionEnvironment()
-	created := make([]*functionObject, len(names))
-	for index, name := range names {
-		created[index] = newNativeFunctionOwned(
-			state,
-			environment,
-			functions[name],
-			nil,
-		)
-	}
-	for index, name := range names {
-		if err := target.rawSetStringSlot(
-			name,
-			slotFromFunctionObject(created[index]),
-		); err != nil {
-			panic("lua: validated SetFunctions installation failed")
-		}
-	}
-	runtime.KeepAlive(table)
-	return nil
 }

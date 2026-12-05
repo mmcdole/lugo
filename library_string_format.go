@@ -46,6 +46,11 @@ func stringFormat(frame Frame) Outcome {
 
 	for index := 0; index < len(template); {
 		if template[index] != patternEscape {
+			if len(built) >= maximumConstructedStringBytes {
+				return frame.sealError(
+					newResourceError("resulting string too large"),
+				)
+			}
 			built = append(built, template[index])
 			index++
 			continue
@@ -58,6 +63,11 @@ func stringFormat(frame Frame) Outcome {
 			next = template[index]
 		}
 		if next == patternEscape {
+			if len(built) >= maximumConstructedStringBytes {
+				return frame.sealError(
+					newResourceError("resulting string too large"),
+				)
+			}
 			built = append(built, patternEscape)
 			index++
 			continue
@@ -84,11 +94,21 @@ func stringFormat(frame Frame) Outcome {
 		}
 		if direct {
 			text, _ := frame.textArgument(argument)
+			if len(text) > maximumConstructedStringBytes-len(built) {
+				return frame.sealError(
+					newResourceError("resulting string too large"),
+				)
+			}
 			built = append(built, text...)
 			continue
 		}
 		if end := bytesIndexZero(rendered); end >= 0 {
 			rendered = rendered[:end]
+		}
+		if len(rendered) > maximumConstructedStringBytes-len(built) {
+			return frame.sealError(
+				newResourceError("resulting string too large"),
+			)
 		}
 		built = append(built, rendered...)
 	}

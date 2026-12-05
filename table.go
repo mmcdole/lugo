@@ -6,95 +6,6 @@ import (
 	"unsafe"
 )
 
-const (
-	initialArrayCapacity = 4
-	// Lua 5.1 limits the array candidate exponent so array indices and byte
-	// sizes remain representable during table rehash.
-	maximumTableArrayBits     = 26
-	maximumTableArrayCapacity = 1 << maximumTableArrayBits
-	minimumStoreCapacity      = 4
-	recordIntegerAboveArray   = maximumTableArrayBits + 2
-)
-
-type tableLane uint8
-
-const (
-	tableArrayLane tableLane = iota
-	tableHashLane
-)
-
-// tableVector stores the same typed backing pointer as a Go slice while using
-// 32-bit lengths permitted by Lua's table capacity bounds. values returns a
-// fixed-capacity view so growth remains explicit through construction or
-// withLength. Like a slice element pointer, an at result or values view must
-// not survive replacement of the descriptor's backing storage.
-type tableVector[T any] struct {
-	data     *T
-	length   uint32
-	capacity uint32
-}
-
-func makeTableVector[T any](length, capacity int) tableVector[T] {
-	if length < 0 ||
-		capacity < length ||
-		uint64(capacity) > uint64(^uint32(0)) {
-		panic("lua: table capacity overflow")
-	}
-	if capacity == 0 {
-		return tableVector[T]{}
-	}
-	values := make([]T, capacity)
-	return tableVector[T]{
-		data:     unsafe.SliceData(values),
-		length:   uint32(length),
-		capacity: uint32(capacity),
-	}
-}
-
-func (vector tableVector[T]) len() int {
-	return int(vector.length)
-}
-
-func (vector tableVector[T]) cap() int {
-	return int(vector.capacity)
-}
-
-func (vector tableVector[T]) values() []T {
-	return unsafe.Slice(vector.data, int(vector.length))
-}
-
-func (vector tableVector[T]) at(index int) *T {
-	if uint(index) >= uint(vector.length) {
-		panic("lua: table vector index out of range")
-	}
-	return (*T)(unsafe.Add(
-		unsafe.Pointer(vector.data),
-		uintptr(index)*unsafe.Sizeof(*vector.data),
-	))
-}
-
-func (vector tableVector[T]) withLength(length int) tableVector[T] {
-	if length < 0 || uint64(length) > uint64(vector.capacity) {
-		panic("lua: table capacity overflow")
-	}
-	vector.length = uint32(length)
-	return vector
-}
-
-// tableLocation is valid only until the table's next structural mutation.
-// It lets an immediately following update use the slot already found by a
-// lookup, mirroring Lua's resolve-once table-set path without retaining an
-// interior pointer into movable Go slices.
-type tableLocation struct {
-	index int
-	lane  tableLane
-}
-
-type integerTableValue struct {
-	key   int
-	value slot
-}
-
 // Table is an opaque owning handle for a Lua table.
 //
 // Table methods are raw: they never invoke Lua or consult metamethods.
@@ -106,6 +17,111 @@ type integerTableValue struct {
 //
 // Table must not be copied after first use. Retain and pass its pointer.
 type Table hostToken
+
+// Value returns the owning Lua value for table.
+func (table *Table) Value() Value {
+	return table.token().owningValue(TableKind)
+}
+
+// RawGet returns the value associated with key without invoking metamethods.
+// A missing key returns Nil.
+func (table *Table) RawGet(key Value) (Value, error) {
+	object := table.runtimeObject()
+	result, err := object.rawGetValue(key)
+	runtime.KeepAlive(table)
+	return result, err
+}
+
+// RawSet associates key with value without invoking metamethods. Assigning Nil
+// deletes the key.
+func (table *Table) RawSet(key, value Value) error {
+	object := table.runtimeObject()
+	err := object.rawSetValue(key, value)
+	runtime.KeepAlive(table)
+	return err
+}
+
+// RawGetInt returns the value associated with an integer key without invoking
+// metamethods. A missing key returns Nil.
+func (table *Table) RawGetInt(key int) Value {
+	object := table.runtimeObject()
+	result := object.rawGetIntValue(key)
+	runtime.KeepAlive(table)
+	return result
+}
+
+// RawSetInt associates an integer key with value without invoking metamethods.
+func (table *Table) RawSetInt(key int, value Value) error {
+	object := table.runtimeObject()
+	err := object.rawSetIntValue(key, value)
+	runtime.KeepAlive(table)
+	return err
+}
+
+// RawGetString returns the value associated with a string key without
+// constructing a temporary Value or invoking metamethods.
+func (table *Table) RawGetString(key string) Value {
+	object := table.runtimeObject()
+	result := object.rawGetStringValue(key)
+	runtime.KeepAlive(table)
+	return result
+}
+
+// RawSetString associates a string key with value without invoking
+// metamethods.
+func (table *Table) RawSetString(key string, value Value) error {
+	object := table.runtimeObject()
+	err := object.rawSetStringValue(key, value)
+	runtime.KeepAlive(table)
+	return err
+}
+
+// Next returns the table field after after in Lua's raw traversal order.
+//
+// Pass Nil() to begin a traversal, then pass each returned key to the next
+// call. If no field remains, ok is false and key and value are Nil. Next does
+// not invoke metamethods.
+//
+// Deleting the current field or changing an existing field's value is
+// permitted between calls. Adding a new field during traversal makes the
+// traversal order and visited set undefined. A continuation key that Lua
+// cannot locate returns ErrInvalidNextKey.
+//
+// Like the other raw readers, Next observes a closed State's tables as the
+// frozen snapshot State.Close leaves behind.
+func (table *Table) Next(
+	after Value,
+) (key, value Value, ok bool, err error) {
+	object := table.runtimeObject()
+	if object == nil || object.owner == nil {
+		runtime.KeepAlive(table)
+		return Value{}, Value{}, false, ErrClosed
+	}
+	if err := object.owner.accept(after); err != nil {
+		runtime.KeepAlive(table)
+		return Value{}, Value{}, false, err
+	}
+	nextKey, nextValue, found, err := object.next(slotFromValue(after))
+	runtime.KeepAlive(table)
+	if err != nil {
+		return Value{}, Value{}, false, err
+	}
+	if !found {
+		return Nil(), Nil(), false, nil
+	}
+	return nextKey.owningValue(), nextValue.owningValue(), true, nil
+}
+
+// RawLen returns a valid Lua border for table without invoking __len.
+//
+// As in Lua 5.1, the result is undefined when a table has more than one
+// border.
+func (table *Table) RawLen() int {
+	object := table.runtimeObject()
+	result := object.rawLen()
+	runtime.KeepAlive(table)
+	return result
+}
 
 type tableObject struct {
 	objectHeader
@@ -157,32 +173,12 @@ func (table *tableObject) rehashStore(capacity int) {
 	}
 }
 
-// Value returns the owning Lua value for table.
-func (table *Table) Value() Value {
-	token := table.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != TableKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(TableKind)}
-	runtime.KeepAlive(table)
-	return value
-}
-
 func (table *Table) token() *hostToken {
 	return (*hostToken)(table)
 }
 
 func (table *Table) runtimeObject() *tableObject {
-	token := table.token()
-	if token == nil ||
-		token.kind != TableKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*tableObject)(token.object)
+	return (*tableObject)(table.token().objectPointer(TableKind))
 }
 
 func (table *tableObject) owningHandle() *Table {
@@ -216,15 +212,6 @@ func tableHandleFromSlot(value slot) *Table {
 	return tableObjectFromSlot(value).owningHandle()
 }
 
-// RawGet returns the value associated with key without invoking metamethods.
-// A missing key returns Nil.
-func (table *Table) RawGet(key Value) (Value, error) {
-	object := table.runtimeObject()
-	result, err := object.rawGetValue(key)
-	runtime.KeepAlive(table)
-	return result, err
-}
-
 func (table *tableObject) rawGetValue(key Value) (Value, error) {
 	if table == nil || table.owner == nil {
 		return Value{}, ErrClosed
@@ -236,15 +223,6 @@ func (table *tableObject) rawGetValue(key Value) (Value, error) {
 		return value.owningValue(), nil
 	}
 	return nilValue, nil
-}
-
-// RawSet associates key with value without invoking metamethods. Assigning Nil
-// deletes the key.
-func (table *Table) RawSet(key, value Value) error {
-	object := table.runtimeObject()
-	err := object.rawSetValue(key, value)
-	runtime.KeepAlive(table)
-	return err
 }
 
 func (table *tableObject) rawSetValue(key, value Value) error {
@@ -279,15 +257,6 @@ func (table *tableObject) rawSetValue(key, value Value) error {
 	return nil
 }
 
-// RawGetInt returns the value associated with an integer key without invoking
-// metamethods. A missing key returns Nil.
-func (table *Table) RawGetInt(key int) Value {
-	object := table.runtimeObject()
-	result := object.rawGetIntValue(key)
-	runtime.KeepAlive(table)
-	return result
-}
-
 func (table *tableObject) rawGetIntValue(key int) Value {
 	if table == nil {
 		return nilValue
@@ -296,14 +265,6 @@ func (table *tableObject) rawGetIntValue(key int) Value {
 		return value.owningValue()
 	}
 	return nilValue
-}
-
-// RawSetInt associates an integer key with value without invoking metamethods.
-func (table *Table) RawSetInt(key int, value Value) error {
-	object := table.runtimeObject()
-	err := object.rawSetIntValue(key, value)
-	runtime.KeepAlive(table)
-	return err
 }
 
 func (table *tableObject) rawSetIntValue(key int, value Value) error {
@@ -330,15 +291,6 @@ func (table *tableObject) rawSetIntValue(key int, value Value) error {
 	return nil
 }
 
-// RawGetString returns the value associated with a string key without
-// constructing a temporary Value or invoking metamethods.
-func (table *Table) RawGetString(key string) Value {
-	object := table.runtimeObject()
-	result := object.rawGetStringValue(key)
-	runtime.KeepAlive(table)
-	return result
-}
-
 func (table *tableObject) rawGetStringValue(key string) Value {
 	if value, found := table.rawStringSlot(key); found {
 		return value.owningValue()
@@ -354,15 +306,6 @@ func (table *tableObject) rawStringSlot(key string) (slot, bool) {
 		key,
 		uint32(table.owner.strings.hash(key)),
 	)
-}
-
-// RawSetString associates a string key with value without invoking
-// metamethods.
-func (table *Table) RawSetString(key string, value Value) error {
-	object := table.runtimeObject()
-	err := object.rawSetStringValue(key, value)
-	runtime.KeepAlive(table)
-	return err
 }
 
 func (table *tableObject) rawSetStringValue(key string, value Value) error {
@@ -442,53 +385,6 @@ func (table *tableObject) setStringSlot(key string, value slot) error {
 	return nil
 }
 
-// Next returns the table field after after in Lua's raw traversal order.
-//
-// Pass Nil() to begin a traversal, then pass each returned key to the next
-// call. If no field remains, ok is false and key and value are Nil. Next does
-// not invoke metamethods.
-//
-// Deleting the current field or changing an existing field's value is
-// permitted between calls. Adding a new field during traversal makes the
-// traversal order and visited set undefined. A continuation key that Lua
-// cannot locate returns ErrInvalidNextKey.
-//
-// Like the other raw readers, Next observes a closed State's tables as the
-// frozen snapshot State.Close leaves behind.
-func (table *Table) Next(
-	after Value,
-) (key, value Value, ok bool, err error) {
-	object := table.runtimeObject()
-	if object == nil || object.owner == nil {
-		runtime.KeepAlive(table)
-		return Value{}, Value{}, false, ErrClosed
-	}
-	if err := object.owner.accept(after); err != nil {
-		runtime.KeepAlive(table)
-		return Value{}, Value{}, false, err
-	}
-	nextKey, nextValue, found, err := object.next(slotFromValue(after))
-	runtime.KeepAlive(table)
-	if err != nil {
-		return Value{}, Value{}, false, err
-	}
-	if !found {
-		return Nil(), Nil(), false, nil
-	}
-	return nextKey.owningValue(), nextValue.owningValue(), true, nil
-}
-
-// RawLen returns a valid Lua border for table without invoking __len.
-//
-// As in Lua 5.1, the result is undefined when a table has more than one
-// border.
-func (table *Table) RawLen() int {
-	object := table.runtimeObject()
-	result := object.rawLen()
-	runtime.KeepAlive(table)
-	return result
-}
-
 func (table *tableObject) rawLen() int {
 	if table == nil {
 		return 0
@@ -510,6 +406,9 @@ func (table *tableObject) rawLen() int {
 		return low
 	}
 
+	if table.store.integerKeys == 0 {
+		return arrayLength
+	}
 	if _, found := table.rawIntSlot(arrayLength + 1); !found {
 		return arrayLength
 	}

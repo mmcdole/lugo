@@ -5,8 +5,6 @@ import (
 	"unsafe"
 )
 
-const nativeFunctionSlotFlag = uint64(1) << 8
-
 // Function is an opaque owning handle for a Lua or native function.
 //
 // Repeated publication of the same live Lua function returns the same handle
@@ -16,12 +14,38 @@ const nativeFunctionSlotFlag = uint64(1) << 8
 // Function must not be copied after first use. Retain and pass its pointer.
 type Function hostToken
 
+// Value returns the owning Lua value for function.
+func (function *Function) Value() Value {
+	return function.token().owningValue(FunctionKind)
+}
+
+// Prototype returns function's immutable Prototype.
+func (function *Function) Prototype() *Prototype {
+	object := function.runtimeObject()
+	if object == nil {
+		return nil
+	}
+	prototype := object.prototype
+	runtime.KeepAlive(function)
+	return prototype
+}
+
+const nativeFunctionSlotFlag = uint64(1) << 8
+
 type functionObject struct {
 	objectHeader
 	prototype   *Prototype
 	environment *tableObject
 	body        unsafe.Pointer
 	gcMark      objectMark
+}
+
+// singleUpvalueFunctionAllocation keeps a 1-upvalue Lua closure and its
+// pointer slot in one 48-byte Go allocation (the same size class as a bare
+// functionObject) without growing nativeFunctionAllocation.
+type singleUpvalueFunctionAllocation struct {
+	functionObject
+	upvalue0 *upvalue
 }
 
 type nativeFunctionData struct {
@@ -61,18 +85,59 @@ func newLuaFunctionOwned(
 			panic("lua: Lua function has an invalid upvalue")
 		}
 	}
-	if len(upvalues) != cap(upvalues) {
-		upvalues = exactSlice(upvalues)
+	if len(upvalues) == 1 {
+		return newSingleUpvalueLuaFunction(
+			state,
+			prototype,
+			environment,
+			upvalues[0],
+		)
 	}
 	created := &functionObject{
 		prototype:   prototype,
 		environment: environment,
 	}
-	if len(upvalues) != 0 {
+	if len(upvalues) > 1 {
+		if len(upvalues) != cap(upvalues) {
+			upvalues = exactSlice(upvalues)
+		}
 		created.body = unsafe.Pointer(unsafe.SliceData(upvalues))
 	}
 	state.registerFunction(created)
 	return created
+}
+
+func newSingleUpvalueLuaFunction(
+	state *State,
+	prototype *Prototype,
+	environment *tableObject,
+	cell *upvalue,
+) *functionObject {
+	if state == nil ||
+		state.runtime == nil ||
+		prototype == nil ||
+		!prototype.isSealed() {
+		panic("lua: invalid Lua function")
+	}
+	if environment == nil || environment.owner != state.runtime {
+		panic("lua: invalid Lua function environment")
+	}
+	if prototype.upvalues != 1 {
+		panic("lua: Lua function upvalue count does not match its prototype")
+	}
+	if cell == nil || cell.cell == nil {
+		panic("lua: Lua function has an invalid upvalue")
+	}
+	allocation := &singleUpvalueFunctionAllocation{
+		functionObject: functionObject{
+			prototype:   prototype,
+			environment: environment,
+		},
+		upvalue0: cell,
+	}
+	allocation.functionObject.body = unsafe.Pointer(&allocation.upvalue0)
+	state.registerFunction(&allocation.functionObject)
+	return &allocation.functionObject
 }
 
 func newNativeFunctionOwned(
@@ -112,32 +177,12 @@ func newNativeFunctionOwned(
 	return &allocation.functionObject
 }
 
-// Value returns the owning Lua value for function.
-func (function *Function) Value() Value {
-	token := function.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != FunctionKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(FunctionKind)}
-	runtime.KeepAlive(function)
-	return value
-}
-
 func (function *Function) token() *hostToken {
 	return (*hostToken)(function)
 }
 
 func (function *Function) runtimeObject() *functionObject {
-	token := function.token()
-	if token == nil ||
-		token.kind != FunctionKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*functionObject)(token.object)
+	return (*functionObject)(function.token().objectPointer(FunctionKind))
 }
 
 func (function *functionObject) owningHandle() *Function {
@@ -183,17 +228,6 @@ func functionObjectFromSlot(value slot) *functionObject {
 
 func functionHandleFromSlot(value slot) *Function {
 	return functionObjectFromSlot(value).owningHandle()
-}
-
-// Prototype returns function's immutable Prototype.
-func (function *Function) Prototype() *Prototype {
-	object := function.runtimeObject()
-	if object == nil {
-		return nil
-	}
-	prototype := object.prototype
-	runtime.KeepAlive(function)
-	return prototype
 }
 
 // nativeBodyUnchecked returns the body of a canonical native Function.
