@@ -572,7 +572,12 @@ func stringGSub(frame Frame) Outcome {
 			if count == 0 {
 				built.Grow(len(subject))
 			}
-			built.WriteString(subject[copiedThrough:position])
+			if err := appendBoundedString(
+				&built,
+				subject[copiedThrough:position],
+			); err != nil {
+				return frame.sealError(err)
+			}
 			copiedThrough = position
 			count++
 			failure := frame.appendReplacement(
@@ -597,7 +602,12 @@ func stringGSub(frame Frame) Outcome {
 			// merely advances; that untouched run is copied if a later match
 			// needs a builder.
 			if end >= 0 {
-				built.WriteByte(subject[position])
+				if err := appendBoundedByte(
+					&built,
+					subject[position],
+				); err != nil {
+					return frame.sealError(err)
+				}
 				copiedThrough = position + 1
 			}
 			position++
@@ -612,7 +622,12 @@ func stringGSub(frame Frame) Outcome {
 
 	result := subjectValue
 	if count != 0 {
-		built.WriteString(subject[copiedThrough:])
+		if err := appendBoundedString(
+			&built,
+			subject[copiedThrough:],
+		); err != nil {
+			return frame.sealError(err)
+		}
 		result = stringSlot(
 			frame.thread.owner.strings.make(built.String()),
 		)
@@ -679,6 +694,30 @@ func (frame Frame) appendReplacement(
 	}
 }
 
+func appendBoundedString(built *strings.Builder, text string) *Error {
+	if len(text) > maximumConstructedStringBytes-built.Len() {
+		return newResourceError("resulting string too large")
+	}
+	built.WriteString(text)
+	return nil
+}
+
+func appendBoundedBytes(built *strings.Builder, text []byte) *Error {
+	if len(text) > maximumConstructedStringBytes-built.Len() {
+		return newResourceError("resulting string too large")
+	}
+	built.Write(text)
+	return nil
+}
+
+func appendBoundedByte(built *strings.Builder, value byte) *Error {
+	if built.Len() >= maximumConstructedStringBytes {
+		return newResourceError("resulting string too large")
+	}
+	built.WriteByte(value)
+	return nil
+}
+
 func (frame Frame) appendResolved(
 	built *strings.Builder,
 	state *matchState,
@@ -687,20 +726,17 @@ func (frame Frame) appendResolved(
 	result slot,
 ) *Error {
 	if !truthySlot(result) {
-		built.WriteString(state.source[start:end])
-		return nil
+		return appendBoundedString(built, state.source[start:end])
 	}
 	switch result.kind() {
 	case StringKind:
-		built.WriteString(stringSlotText(result))
-		return nil
+		return appendBoundedString(built, stringSlotText(result))
 	case NumberKind:
 		var scratch [32]byte
-		built.Write(appendLuaNumber(
+		return appendBoundedBytes(built, appendLuaNumber(
 			scratch[:0],
 			math.Float64frombits(result.bits),
 		))
-		return nil
 	}
 	return libraryFailure(
 		frame,
@@ -720,9 +756,14 @@ func (frame Frame) appendTemplate(
 	template string,
 ) *Error {
 	for index := 0; index < len(template); index++ {
+		if state.contextBudget != 0 && !state.consumeContextWork() {
+			return state.contextFailure
+		}
 		character := template[index]
 		if character != patternEscape {
-			built.WriteByte(character)
+			if err := appendBoundedByte(built, character); err != nil {
+				return err
+			}
 			continue
 		}
 		index++
@@ -732,9 +773,16 @@ func (frame Frame) appendTemplate(
 		}
 		switch {
 		case !isPatternDigit(next):
-			built.WriteByte(next)
+			if err := appendBoundedByte(built, next); err != nil {
+				return err
+			}
 		case next == '0':
-			built.WriteString(state.source[start:end])
+			if err := appendBoundedString(
+				built,
+				state.source[start:end],
+			); err != nil {
+				return err
+			}
 		default:
 			value, ok := state.captureValue(
 				int(next)-'1',
@@ -746,13 +794,17 @@ func (frame Frame) appendTemplate(
 			}
 			if value.isPosition {
 				var scratch [32]byte
-				built.Write(appendLuaNumber(
+				if err := appendBoundedBytes(built, appendLuaNumber(
 					scratch[:0],
 					float64(value.position),
-				))
+				)); err != nil {
+					return err
+				}
 				continue
 			}
-			built.WriteString(value.text)
+			if err := appendBoundedString(built, value.text); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

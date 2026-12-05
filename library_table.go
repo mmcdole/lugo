@@ -123,10 +123,15 @@ func tableConcat(frame Frame) Outcome {
 	}
 
 	separatorLength := len(separatorString) + len(separatorBytes)
-	maxInt := int(^uint(0) >> 1)
 	total := 0
 	var numberBuffer [32]byte
 	for index := first; ; index++ {
+		if frame.thread.contextBudget != 0 &&
+			frame.thread.contextStepDue() {
+			if failure := pollExecutionContext(frame.thread); failure != nil {
+				return frame.sealError(failure)
+			}
+		}
 		element, _ := target.rawIntSlot(index)
 		length := 0
 		switch element.kind() {
@@ -145,18 +150,18 @@ func tableConcat(frame Frame) Outcome {
 				index,
 			)
 		}
-		if length > maxInt-total {
+		if length > maximumConstructedStringBytes-total {
 			return frame.sealError(
-				newResourceError("string length overflow"),
+				newResourceError("resulting string too large"),
 			)
 		}
 		total += length
 		if index == last {
 			break
 		}
-		if separatorLength > maxInt-total {
+		if separatorLength > maximumConstructedStringBytes-total {
 			return frame.sealError(
-				newResourceError("string length overflow"),
+				newResourceError("resulting string too large"),
 			)
 		}
 		total += separatorLength
@@ -168,6 +173,12 @@ func tableConcat(frame Frame) Outcome {
 	var builder strings.Builder
 	builder.Grow(total)
 	for index := first; ; index++ {
+		if frame.thread.contextBudget != 0 &&
+			frame.thread.contextStepDue() {
+			if failure := pollExecutionContext(frame.thread); failure != nil {
+				return frame.sealError(failure)
+			}
+		}
 		element, _ := target.rawIntSlot(index)
 		if element.isString() {
 			builder.WriteString(stringSlotText(element))

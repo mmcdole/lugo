@@ -108,31 +108,37 @@ func (control *collectionControl) charge(bytes uint64) {
 	if control.requested {
 		return
 	}
-	if control.debt >= control.budget {
+	if control.shouldRequestCycle() {
 		control.requestCycle()
-		return
+	}
+}
+
+func (control *collectionControl) shouldRequestCycle() bool {
+	if control.debt >= control.budget {
+		return true
 	}
 	// A limited State schedules collection ahead of the ordinary debt
 	// budget so it measures its heap promptly instead of waiting for the
 	// heap to double. An unlimited one pays one compare against zero.
 	if control.heapLimit == 0 {
-		return
+		return false
 	}
 	// A measured heap already over the limit has an enforcement raise
 	// pending; schedule it without waiting for debt.
 	if control.baseline > control.heapLimit {
-		control.requestCycle()
-		return
+		return true
 	}
 	// Under the limit, the estimate overstates the heap by whatever has
 	// died since the last cycle, so crossing it does not mean retention
-	// crossed it. Requiring the collector's minimum debt before another
-	// limit-triggered cycle keeps a State parked just under its limit
-	// from running a full collection every few kilobytes of churn.
-	if control.debt >= minimumAutomaticCollectionDebt &&
-		control.baseline+control.debt > control.heapLimit {
-		control.requestCycle()
+	// crossed it. Requiring the collector's minimum debt (capped by small
+	// limits) before another limit-triggered cycle keeps a State parked just
+	// under its limit from running a full collection every few kilobytes.
+	minDebt := uint64(minimumAutomaticCollectionDebt)
+	if control.heapLimit < minDebt {
+		minDebt = control.heapLimit
 	}
+	return control.debt >= minDebt &&
+		control.baseline+control.debt > control.heapLimit
 }
 
 func (control *collectionControl) refreshRunnable() {
@@ -244,7 +250,7 @@ func (control *collectionControl) resetDebt(liveBytes uint64) {
 		liveBytes,
 		control.pause,
 	)
-	control.requested = false
+	control.requested = control.heapLimit != 0 && liveBytes > control.heapLimit
 	control.refreshRunnable()
 }
 
@@ -254,7 +260,7 @@ func (control *collectionControl) restoreAfterFinalizer() {
 		control.baseline,
 		control.pause,
 	)
-	control.requested = control.debt >= control.budget
+	control.requested = control.shouldRequestCycle()
 	control.refreshRunnable()
 }
 
