@@ -1,10 +1,13 @@
 package lua
 
 import (
+	"hash/maphash"
 	"runtime"
 	"strings"
 	"unsafe"
 )
+
+var stringHashSeed = maphash.MakeSeed()
 
 const (
 	// maximumConstructedStringBytes rejects library operations that would ask
@@ -307,15 +310,6 @@ func normalizeStringHash(hash uint64) stringHash {
 	return normalized
 }
 
-// finalizeStringHash distributes the sampled hash's high bits before
-// power-of-two table and cache indexing. The multiplication is bijective over
-// 32-bit values; equality remains the authority for collisions.
-func finalizeStringHash(hash stringHash) stringHash {
-	hash *= 0x9e3779b1
-	hash ^= hash >> 16
-	return normalizeStringHash(uint64(hash))
-}
-
 func newHashedInternedText(
 	text string,
 	hash stringHash,
@@ -575,24 +569,35 @@ func stringSetLocation(hash stringHash, shardCount int) (shard, set int) {
 	return location / stringSetsPerShard, location % stringSetsPerShard
 }
 
-// hashString uses Lua 5.1's bounded sampling policy: short strings are hashed
-// completely, while long strings sample a fixed number of bytes. A small
-// finalizer supplies the low-bit distribution required by Lunar's
-// power-of-two table and cache indexing. Equality always checks contents.
+// hashString uses a process-seeded hash so attacker-controlled keys cannot
+// trigger offline hash collisions while keeping Strings State-neutral.
+// Strings up to 128 bytes are hashed completely; longer strings hash bounded
+// head, middle, and tail windows plus length so repeated concatenation stays
+// O(1) per string as in Lua 5.1.
 func hashString(text string) stringHash {
-	hash := stringHash(len(text))
-	step := len(text)>>5 + 1
-	for index := len(text); index >= step; index -= step {
-		hash ^= hash<<5 + hash>>2 + stringHash(text[index-1])
+	n := len(text)
+	if n <= 128 {
+		hash := maphash.String(stringHashSeed, text)
+		return normalizeStringHash(hash ^ hash>>32)
 	}
-	return finalizeStringHash(hash)
+	mid := (n - 32) >> 1
+	head := maphash.String(stringHashSeed, text[:48])
+	middle := maphash.String(stringHashSeed, text[mid:mid+32])
+	tail := maphash.String(stringHashSeed, text[n-48:])
+	hash := mixHash(head^uint64(n)) ^ mixHash(middle+0x9e3779b97f4a7c15) ^ tail
+	return normalizeStringHash(hash ^ hash>>32)
 }
 
 func hashBytes(bytes []byte) stringHash {
-	hash := stringHash(len(bytes))
-	step := len(bytes)>>5 + 1
-	for index := len(bytes); index >= step; index -= step {
-		hash ^= hash<<5 + hash>>2 + stringHash(bytes[index-1])
+	n := len(bytes)
+	if n <= 128 {
+		hash := maphash.Bytes(stringHashSeed, bytes)
+		return normalizeStringHash(hash ^ hash>>32)
 	}
-	return finalizeStringHash(hash)
+	mid := (n - 32) >> 1
+	head := maphash.Bytes(stringHashSeed, bytes[:48])
+	middle := maphash.Bytes(stringHashSeed, bytes[mid:mid+32])
+	tail := maphash.Bytes(stringHashSeed, bytes[n-48:])
+	hash := mixHash(head^uint64(n)) ^ mixHash(middle+0x9e3779b97f4a7c15) ^ tail
+	return normalizeStringHash(hash ^ hash>>32)
 }

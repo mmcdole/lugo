@@ -40,6 +40,8 @@ func TestStringHashMatchesTextAndByteInputs(t *testing.T) {
 		"",
 		"destination",
 		string([]byte{0, 1, 0x7f, 0x80, 0xff}),
+		strings.Repeat("a", 128),
+		strings.Repeat("a", 129),
 		strings.Repeat("bounded-hash-", 128),
 	} {
 		fromText := hashString(text)
@@ -56,8 +58,8 @@ func TestStringHashMatchesTextAndByteInputs(t *testing.T) {
 			)
 		}
 	}
-	if hash := finalizeStringHash(0); hash == 0 {
-		t.Fatal("zero sampled hash was not normalized")
+	if hash := normalizeStringHash(0); hash == 0 {
+		t.Fatal("zero hash was not normalized")
 	}
 }
 
