@@ -15,7 +15,7 @@ are grouped by responsibility:
 | `lexer*`, `parser.go`, `compiler*` | Source input, parsing, register allocation, and instruction emission |
 | `prototype.go`, `opcode.go`, `verify.go`, `chunk.go` | Immutable code, instruction representation, verification, and binary chunks |
 | `state.go`, `ownership.go`, `value.go` | Runtime lifecycle, host ownership and admission, and value representation |
-| `function.go`, `coroutine.go`, `userdata*` | Runtime objects and their owning handles |
+| `function.go`, `coroutine.go`, `userdata.go` | Runtime objects and their owning handles |
 | `table.go`, `table_storage.go`, `table_store.go`, `table_tree.go` | Table API and raw readers, mutation and array layout, hashed records, and Go tree conversion |
 | `call_api.go`, `call_frames.go`, `call_native.go`, `protected.go` | Host entry, activation layout, callback reentry, and protected execution checkpoints |
 | `native.go`, `native_frame.go` | Native construction/dispatch and borrowed callback access/results |
