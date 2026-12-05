@@ -1,6 +1,6 @@
 //go:build windows
 
-package lua
+package hostos
 
 import (
 	"os"
@@ -27,12 +27,14 @@ func findHostShell() (string, error) {
 	return path, nil
 }
 
-func hostShellAvailable() bool {
+// ShellAvailable reports whether a platform command processor can be started.
+func ShellAvailable() bool {
 	_, err := findHostShell()
 	return err == nil
 }
 
-func newHostShellCommand(command string) (*exec.Cmd, error) {
+// NewShellCommand constructs an exec.Cmd for the platform's command processor.
+func NewShellCommand(command string) (*exec.Cmd, error) {
 	path, err := findHostShell()
 	if err != nil {
 		return nil, err
@@ -49,9 +51,11 @@ func newHostShellCommand(command string) (*exec.Cmd, error) {
 	return cmd, nil
 }
 
-func hostPopenSupported() bool { return true }
+// PopenSupported reports whether io.popen is supported on this platform.
+func PopenSupported() bool { return true }
 
-func hostProcessStatus(state *os.ProcessState) int {
+// ProcessStatus converts a completed ProcessState into Lua's os.execute code.
+func ProcessStatus(state *os.ProcessState) int {
 	if state == nil {
 		return -1
 	}

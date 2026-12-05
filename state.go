@@ -134,19 +134,6 @@ type Options struct {
 	MaxHeapBytes int
 }
 
-type resourceLimits struct {
-	values int
-	frames int
-}
-
-const (
-	defaultMaxValues = 64 << 10
-	// Use Lua 5.1's configured LUAI_MAXCALLS as the compatibility default.
-	defaultMaxFrames    = 20_000
-	defaultMaxLoadBytes = 64 << 20
-	maxTableHint        = 1 << 20
-)
-
 // State owns one Lua runtime, its main Thread, and the runtime-wide registry.
 // Each Thread owns its Lua 5.1 global-environment pointer.
 //
@@ -429,25 +416,6 @@ func (state *State) Registry() (*Table, error) {
 	return state.registry.owningHandle(), nil
 }
 
-func (state *State) currentThread() *threadObject {
-	if state.active != nil {
-		return state.active
-	}
-	return state.main
-}
-
-func (state *State) globalEnvironment() *tableObject {
-	return state.currentThread().globals
-}
-
-func (state *State) constructionEnvironment() *tableObject {
-	thread := state.currentThread()
-	if state.active != nil && len(thread.frames) != 0 {
-		return thread.frames[len(thread.frames)-1].function.environment
-	}
-	return thread.globals
-}
-
 // RawGlobal returns a raw value from the current global environment.
 //
 // During a native callback, current means the executing Thread. Otherwise it
@@ -559,6 +527,38 @@ func (state *State) SetFunctionEnvironment(function *Function, environment *Tabl
 	runtime.KeepAlive(function)
 	runtime.KeepAlive(environment)
 	return nil
+}
+
+type resourceLimits struct {
+	values int
+	frames int
+}
+
+const (
+	defaultMaxValues = 64 << 10
+	// Use Lua 5.1's configured LUAI_MAXCALLS as the compatibility default.
+	defaultMaxFrames    = 20_000
+	defaultMaxLoadBytes = 64 << 20
+	maxTableHint        = 1 << 20
+)
+
+func (state *State) currentThread() *threadObject {
+	if state.active != nil {
+		return state.active
+	}
+	return state.main
+}
+
+func (state *State) globalEnvironment() *tableObject {
+	return state.currentThread().globals
+}
+
+func (state *State) constructionEnvironment() *tableObject {
+	thread := state.currentThread()
+	if state.active != nil && len(thread.frames) != 0 {
+		return thread.frames[len(thread.frames)-1].function.environment
+	}
+	return thread.globals
 }
 
 func (state *State) checkOpen() error {

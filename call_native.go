@@ -1,5 +1,131 @@
 package lua
 
+// Call invokes callable synchronously and in protected mode on the Thread
+// executing frame.
+//
+// Callable may be a Function or a value with a Function-valued __call
+// metamethod. Results are owning Values and remain valid after this callback
+// returns. Invalid or foreign inputs are rejected before Lua executes.
+// Execution failures are returned as *Error, and Lua-visible side effects are
+// not rolled back. ExitError is terminal for the enclosing public execution:
+// after a nested call observes one, later Call, Index, or SetIndex operations
+// return that first request and a callback's ordinary Outcome cannot suppress
+// it.
+//
+// A Go panic from the nested call propagates after the outer Frame is
+// restored. A yield on this same Thread returns Lua 5.1's illegal-yield error;
+// a separate child coroutine resumed by the call may yield normally.
+//
+// The borrowed Frame remains valid after Call returns. It must not be used
+// concurrently or from a callback entered by this call.
+func (frame Frame) Call(
+	callable Value,
+	arguments ...Value,
+) ([]Value, error) {
+	results, _, err := frame.callNested(
+		callable,
+		arguments,
+		nil,
+		true,
+		allResults,
+	)
+	return results, err
+}
+
+// CallN invokes callable like Call and applies Lua's fixed-result adjustment.
+//
+// Exactly resultCount owning Values are returned. Missing results are padded
+// with Nil and extra results are discarded. A zero resultCount executes the
+// call and returns a nil slice. An unsupported resultCount returns
+// ErrInvalidResultCount before Lua executes. The borrowed Frame remains valid
+// after return.
+func (frame Frame) CallN(
+	callable Value,
+	resultCount int,
+	arguments ...Value,
+) ([]Value, error) {
+	thread, err := frame.prepareNestedCall(callable, arguments)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateFixedResultCount(resultCount); err != nil {
+		return nil, err
+	}
+	results, _, err := frame.runNestedCall(
+		thread,
+		callable,
+		arguments,
+		nil,
+		true,
+		resultCount,
+	)
+	return results, err
+}
+
+// CallOne invokes callable like Call and applies Lua's one-result adjustment.
+// A call with no results returns Nil; extra results are discarded.
+func (frame Frame) CallOne(
+	callable Value,
+	arguments ...Value,
+) (Value, error) {
+	var destination [1]Value
+	_, _, err := frame.callNested(
+		callable,
+		arguments,
+		destination[:],
+		false,
+		1,
+	)
+	if err != nil {
+		return Value{}, err
+	}
+	return destination[0], nil
+}
+
+// CallDiscard invokes callable like Call and discards all results.
+func (frame Frame) CallDiscard(
+	callable Value,
+	arguments ...Value,
+) error {
+	_, _, err := frame.callNested(
+		callable,
+		arguments,
+		nil,
+		false,
+		0,
+	)
+	return err
+}
+
+// CallInto invokes callable synchronously and in protected mode, writing its
+// results into destination.
+//
+// Arguments are staged before execution, so arguments and destination may
+// overlap. On success, count entries are written and the destination tail is
+// unchanged. On an execution failure or input error, destination is unchanged
+// and count is zero. If Lua produces more than len(destination) results, count
+// is the required size and a *ResultCapacityError is returned; destination is
+// unchanged, but Lua side effects have already occurred.
+//
+// CallInto otherwise follows Call. When the target itself does not allocate, a
+// warm call with sufficient internal capacity and caller-provided result
+// storage adds no boundary allocation. The borrowed Frame remains valid after
+// return.
+func (frame Frame) CallInto(
+	callable Value,
+	arguments []Value,
+	destination []Value,
+) (count int, err error) {
+	_, count, err = frame.callNested(
+		callable,
+		arguments,
+		destination,
+		false,
+		allResults,
+	)
+	return count, err
+}
+
 // callCompactOne invokes callable with compact arguments and keeps exactly one
 // compact result. It is the shared internal seam for library callbacks and
 // comparisons; neither arguments nor the result materialize owning Values.
@@ -169,132 +295,6 @@ func (frame Frame) returnScratchValues(
 	}
 	frame.thread.clearInactive(clearFrom, previousExtent)
 	return frame.sealReturn(outputCount)
-}
-
-// Call invokes callable synchronously and in protected mode on the Thread
-// executing frame.
-//
-// Callable may be a Function or a value with a Function-valued __call
-// metamethod. Results are owning Values and remain valid after this callback
-// returns. Invalid or foreign inputs are rejected before Lua executes.
-// Execution failures are returned as *Error, and Lua-visible side effects are
-// not rolled back. ExitError is terminal for the enclosing public execution:
-// after a nested call observes one, later Call, Index, or SetIndex operations
-// return that first request and a callback's ordinary Outcome cannot suppress
-// it.
-//
-// A Go panic from the nested call propagates after the outer Frame is
-// restored. A yield on this same Thread returns Lua 5.1's illegal-yield error;
-// a separate child coroutine resumed by the call may yield normally.
-//
-// The borrowed Frame remains valid after Call returns. It must not be used
-// concurrently or from a callback entered by this call.
-func (frame Frame) Call(
-	callable Value,
-	arguments ...Value,
-) ([]Value, error) {
-	results, _, err := frame.callNested(
-		callable,
-		arguments,
-		nil,
-		true,
-		allResults,
-	)
-	return results, err
-}
-
-// CallN invokes callable like Call and applies Lua's fixed-result adjustment.
-//
-// Exactly resultCount owning Values are returned. Missing results are padded
-// with Nil and extra results are discarded. A zero resultCount executes the
-// call and returns a nil slice. An unsupported resultCount returns
-// ErrInvalidResultCount before Lua executes. The borrowed Frame remains valid
-// after return.
-func (frame Frame) CallN(
-	callable Value,
-	resultCount int,
-	arguments ...Value,
-) ([]Value, error) {
-	thread, err := frame.prepareNestedCall(callable, arguments)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateFixedResultCount(resultCount); err != nil {
-		return nil, err
-	}
-	results, _, err := frame.runNestedCall(
-		thread,
-		callable,
-		arguments,
-		nil,
-		true,
-		resultCount,
-	)
-	return results, err
-}
-
-// CallOne invokes callable like Call and applies Lua's one-result adjustment.
-// A call with no results returns Nil; extra results are discarded.
-func (frame Frame) CallOne(
-	callable Value,
-	arguments ...Value,
-) (Value, error) {
-	var destination [1]Value
-	_, _, err := frame.callNested(
-		callable,
-		arguments,
-		destination[:],
-		false,
-		1,
-	)
-	if err != nil {
-		return Value{}, err
-	}
-	return destination[0], nil
-}
-
-// CallDiscard invokes callable like Call and discards all results.
-func (frame Frame) CallDiscard(
-	callable Value,
-	arguments ...Value,
-) error {
-	_, _, err := frame.callNested(
-		callable,
-		arguments,
-		nil,
-		false,
-		0,
-	)
-	return err
-}
-
-// CallInto invokes callable synchronously and in protected mode, writing its
-// results into destination.
-//
-// Arguments are staged before execution, so arguments and destination may
-// overlap. On success, count entries are written and the destination tail is
-// unchanged. On an execution failure or input error, destination is unchanged
-// and count is zero. If Lua produces more than len(destination) results, count
-// is the required size and a *ResultCapacityError is returned; destination is
-// unchanged, but Lua side effects have already occurred.
-//
-// CallInto otherwise follows Call. When the target itself does not allocate, a
-// warm call with sufficient internal capacity and caller-provided result
-// storage adds no boundary allocation. The borrowed Frame remains valid after
-// return.
-func (frame Frame) CallInto(
-	callable Value,
-	arguments []Value,
-	destination []Value,
-) (count int, err error) {
-	_, count, err = frame.callNested(
-		callable,
-		arguments,
-		destination,
-		false,
-		allResults,
-	)
-	return count, err
 }
 
 func (frame Frame) callNested(

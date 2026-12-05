@@ -5,12 +5,14 @@ import (
 	"errors"
 	"os"
 	"syscall"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 func (state *State) newProcessFile(
 	pipe *os.File,
-	process *childProcess,
-	direction processPipeDirection,
+	process *hostos.ChildProcess,
+	direction hostos.PipeDirection,
 	metatable *tableObject,
 ) (*userDataObject, error) {
 	handle := &fileHandle{
@@ -18,10 +20,10 @@ func (state *State) newProcessFile(
 		process: process,
 	}
 	switch direction {
-	case processPipeRead:
+	case hostos.PipeRead:
 		handle.ownedInput = newInputEndpoint(pipe)
 		handle.input = &handle.ownedInput
-	case processPipeWrite:
+	case hostos.PipeWrite:
 		handle.ownedOutput = newOutputEndpoint(pipe)
 		handle.ownedOutput.mode = streamBufferFull
 		handle.output = &handle.ownedOutput
@@ -64,7 +66,7 @@ func closeProcessFileHandle(
 			if closer != nil {
 				_ = closer.Close()
 			}
-			process.abandon()
+			process.Abandon()
 		})
 	}
 
@@ -87,20 +89,20 @@ func closeProcessFileHandle(
 	var waitErr error
 	switch release.reason {
 	case nativeReleaseExplicit:
-		result, cancelled := process.wait(ctx)
-		waitErr = processWaitError(result)
+		result, cancelled := process.Wait(ctx)
+		waitErr = hostos.WaitError(result)
 		if stopCancellation != nil {
 			stopCancellation()
 		}
 		if cancelled || ctx.Err() != nil {
-			process.terminate()
+			process.Terminate()
 			clearFileHandle(handle)
 			return newContextError(ctx, true)
 		}
 	case nativeReleaseStateClose:
-		waitErr = processWaitError(process.terminateAndWait())
+		waitErr = hostos.WaitError(process.TerminateAndWait())
 	case nativeReleaseCollected:
-		process.abandon()
+		process.Abandon()
 	default:
 		waitErr = os.ErrInvalid
 	}
@@ -134,7 +136,7 @@ func (handle *fileHandle) interruptProcessIO(
 	process := handle.process
 	return context.AfterFunc(ctx, func() {
 		_ = closer.Close()
-		process.abandon()
+		process.Abandon()
 	})
 }
 
@@ -187,16 +189,16 @@ func ioPopen(frame Frame) Outcome {
 		mode = luaCString(mode)
 	}
 
-	if !hostPopenSupported() {
+	if !hostos.PopenSupported() {
 		return libraryError(frame, "'popen' not supported")
 	}
 
-	var direction processPipeDirection
+	var direction hostos.PipeDirection
 	switch mode {
 	case "r":
-		direction = processPipeRead
+		direction = hostos.PipeRead
 	case "w":
-		direction = processPipeWrite
+		direction = hostos.PipeWrite
 	default:
 		return ioNamedFailureResult(
 			frame,
@@ -205,7 +207,7 @@ func ioPopen(frame Frame) Outcome {
 		)
 	}
 
-	pipe, process, err, cancelled := openHostShellPipe(
+	pipe, process, err, cancelled := hostos.OpenShellPipe(
 		frame.Context(),
 		command,
 		direction,

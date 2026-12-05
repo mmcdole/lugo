@@ -7,20 +7,6 @@ import (
 	"syscall"
 )
 
-// resetReadAhead makes the next read start at the underlying stream's current
-// position while retaining the lazily allocated bufio storage for reuse.
-func (endpoint *inputEndpoint) resetReadAhead() {
-	if endpoint == nil {
-		return
-	}
-	if endpoint.buffered != nil {
-		endpoint.buffered.Reset(&endpoint.source)
-	}
-	endpoint.source.pending = nil
-	endpoint.source.deferred = nil
-	endpoint.source.replay = nil
-}
-
 // prepareRead completes pending writes before the same file is read. Keeping
 // this transition on fileHandle gives the read library and future low-level
 // file API one cursor rule.
@@ -466,7 +452,7 @@ func setFileBuffering(
 		}
 	}
 	if size < 0 ||
-		uint64(size) > uint64(maxInt()) ||
+		uint64(size) > uint64(math.MaxInt) ||
 		size > maximumStreamBufferBytes {
 		return ioFailureResult(
 			frame,
@@ -509,10 +495,6 @@ func fileBufferMode(mode string) (streamBufferMode, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func maxInt() int {
-	return int(^uint(0) >> 1)
 }
 
 func acquireDefaultOutputFile(

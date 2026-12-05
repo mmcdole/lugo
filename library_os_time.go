@@ -3,10 +3,12 @@ package lua
 import (
 	"runtime/metrics"
 	"time"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 func osClock(frame Frame) Outcome {
-	seconds, ok := hostProcessCPUSeconds()
+	seconds, ok := hostos.ProcessCPUSeconds()
 	if !ok {
 		seconds = runtimeProcessCPUSeconds()
 	}
@@ -84,7 +86,11 @@ func osDate(frame Frame) Outcome {
 	if format == "*t" {
 		return returnDateTable(frame, date)
 	}
-	text, tooLarge := formatDate(format, date)
+	text, tooLarge := hostos.FormatDate(
+		format,
+		date,
+		maximumConstructedStringBytes,
+	)
 	if tooLarge {
 		return frame.sealError(
 			newResourceError("resulting string too large"),

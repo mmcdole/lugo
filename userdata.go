@@ -17,36 +17,6 @@ import (
 // UserData must not be copied after first use. Retain and pass its pointer.
 type UserData hostToken
 
-type userDataObject struct {
-	objectHeader
-	payload     any
-	metatable   *tableObject
-	environment *tableObject
-	resource    *nativeResourceToken
-	gcMark      objectMark
-	flags       userDataFlags
-}
-
-func newUserDataObject(
-	state *State,
-	payload any,
-	environment *tableObject,
-	resource *nativeResourceToken,
-) *userDataObject {
-	if state == nil ||
-		state.runtime == nil ||
-		environment != nil && environment.owner != state.runtime {
-		panic("lua: invalid userdata construction")
-	}
-	data := &userDataObject{
-		payload:     payload,
-		environment: environment,
-		resource:    resource,
-	}
-	state.registerUserData(data)
-	return data
-}
-
 // Value returns the owning Lua value for userdata.
 func (data *UserData) Value() Value {
 	token := data.token()
@@ -92,6 +62,36 @@ func (data *UserData) SetData(payload any) error {
 	object.payload = payload
 	runtime.KeepAlive(data)
 	return nil
+}
+
+type userDataObject struct {
+	objectHeader
+	payload     any
+	metatable   *tableObject
+	environment *tableObject
+	resource    *nativeResourceToken
+	gcMark      objectMark
+	flags       userDataFlags
+}
+
+func newUserDataObject(
+	state *State,
+	payload any,
+	environment *tableObject,
+	resource *nativeResourceToken,
+) *userDataObject {
+	if state == nil ||
+		state.runtime == nil ||
+		environment != nil && environment.owner != state.runtime {
+		panic("lua: invalid userdata construction")
+	}
+	data := &userDataObject{
+		payload:     payload,
+		environment: environment,
+		resource:    resource,
+	}
+	state.registerUserData(data)
+	return data
 }
 
 func (data *UserData) token() *hostToken {

@@ -7,6 +7,8 @@ import (
 	"os"
 	"os/exec"
 	"syscall"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 const luaFileHandleRegistryKey = "FILE*"
@@ -61,7 +63,7 @@ type fileHandle struct {
 	closer      io.Closer
 	ownedInput  inputEndpoint
 	ownedOutput outputEndpoint
-	process     *childProcess
+	process     *hostos.ChildProcess
 }
 
 // OpenIO installs the Lua 5.1 IO library.

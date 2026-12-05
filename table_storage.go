@@ -8,6 +8,95 @@ import (
 	"unsafe"
 )
 
+const (
+	initialArrayCapacity = 4
+	// Lua 5.1 limits the array candidate exponent so array indices and byte
+	// sizes remain representable during table rehash.
+	maximumTableArrayBits     = 26
+	maximumTableArrayCapacity = 1 << maximumTableArrayBits
+	minimumStoreCapacity      = 4
+	recordIntegerAboveArray   = maximumTableArrayBits + 2
+)
+
+type tableLane uint8
+
+const (
+	tableArrayLane tableLane = iota
+	tableHashLane
+)
+
+// tableVector stores the same typed backing pointer as a Go slice while using
+// 32-bit lengths permitted by Lua's table capacity bounds. values returns a
+// fixed-capacity view so growth remains explicit through construction or
+// withLength. Like a slice element pointer, an at result or values view must
+// not survive replacement of the descriptor's backing storage.
+type tableVector[T any] struct {
+	data     *T
+	length   uint32
+	capacity uint32
+}
+
+func makeTableVector[T any](length, capacity int) tableVector[T] {
+	if length < 0 ||
+		capacity < length ||
+		uint64(capacity) > uint64(^uint32(0)) {
+		panic("lua: table capacity overflow")
+	}
+	if capacity == 0 {
+		return tableVector[T]{}
+	}
+	values := make([]T, capacity)
+	return tableVector[T]{
+		data:     unsafe.SliceData(values),
+		length:   uint32(length),
+		capacity: uint32(capacity),
+	}
+}
+
+func (vector tableVector[T]) len() int {
+	return int(vector.length)
+}
+
+func (vector tableVector[T]) cap() int {
+	return int(vector.capacity)
+}
+
+func (vector tableVector[T]) values() []T {
+	return unsafe.Slice(vector.data, int(vector.length))
+}
+
+func (vector tableVector[T]) at(index int) *T {
+	if uint(index) >= uint(vector.length) {
+		panic("lua: table vector index out of range")
+	}
+	return (*T)(unsafe.Add(
+		unsafe.Pointer(vector.data),
+		uintptr(index)*unsafe.Sizeof(*vector.data),
+	))
+}
+
+func (vector tableVector[T]) withLength(length int) tableVector[T] {
+	if length < 0 || uint64(length) > uint64(vector.capacity) {
+		panic("lua: table capacity overflow")
+	}
+	vector.length = uint32(length)
+	return vector
+}
+
+// tableLocation is valid only until the table's next structural mutation.
+// It lets an immediately following update use the slot already found by a
+// lookup, mirroring Lua's resolve-once table-set path without retaining an
+// interior pointer into movable Go slices.
+type tableLocation struct {
+	index int
+	lane  tableLane
+}
+
+type integerTableValue struct {
+	key   int
+	value slot
+}
+
 type tableKeyStatus uint8
 
 const (

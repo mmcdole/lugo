@@ -5,6 +5,58 @@ import (
 	"unsafe"
 )
 
+// Collect performs one complete semantic collection and runs pending userdata
+// finalizers. Finalizers may execute arbitrary non-yielding Lua. Collect
+// resumes automatic collection after success. It returns a finalizer's Lua
+// error when one occurs; later pending finalizers remain queued for another
+// collection.
+//
+// Collect requires an idle State. A NativeFunc can use Frame.Collect while Lua
+// is executing.
+func (state *State) Collect() error {
+	if _, err := state.prepareReadyMainThread(); err != nil {
+		return err
+	}
+	state.runtime.collection.setStopped(false)
+	_, failure := state.collectAndFinalize()
+	if failure != nil {
+		return failure.exposeValue()
+	}
+	state.runtime.collection.setStopped(false)
+	return nil
+}
+
+// HeapBytes reports the State's target-architecture logical Lua heap size.
+//
+// The count covers registered Lua objects and their owned execution and table
+// storage, unique retained string-backing views, and reachable immutable Prototypes.
+// It is not process RSS or Go allocator usage; opaque userdata payloads, host
+// ownership tokens, collector scratch, State infrastructure, and allocator
+// rounding are not attributed to it. HeapBytes scans the live object ledger;
+// it is a measurement operation rather than a cheap per-allocation counter.
+func (state *State) HeapBytes() (uint64, error) {
+	if err := state.checkOpen(); err != nil {
+		return 0, err
+	}
+	return state.semanticHeap().bytes, nil
+}
+
+// Collect performs one complete semantic collection from a NativeFunc and
+// runs pending userdata finalizers before returning. Finalizers may execute
+// arbitrary non-yielding Lua. Collect resumes automatic collection after
+// success. A finalizer's Lua error is returned as an *Error through the error
+// interface.
+func (frame Frame) Collect() error {
+	frame.activation()
+	frame.thread.owner.collection.setStopped(false)
+	_, failure := frame.collectAndFinalize()
+	if failure != nil {
+		return failure.exposeValue()
+	}
+	frame.thread.owner.collection.setStopped(false)
+	return nil
+}
+
 type objectMark uint8
 
 const objectMarked objectMark = 1
@@ -353,42 +405,6 @@ func (state *State) resetCollectionDebt() {
 // MaxValues.
 const protectedHeapReserve = 64 << 10
 
-// Collect performs one complete semantic collection and runs pending userdata
-// finalizers. Finalizers may execute arbitrary non-yielding Lua. Collect
-// resumes automatic collection after success. It returns a finalizer's Lua
-// error when one occurs; later pending finalizers remain queued for another
-// collection.
-//
-// Collect requires an idle State. A NativeFunc can use Frame.Collect while Lua
-// is executing.
-func (state *State) Collect() error {
-	if _, err := state.prepareReadyMainThread(); err != nil {
-		return err
-	}
-	state.runtime.collection.setStopped(false)
-	_, failure := state.collectAndFinalize()
-	if failure != nil {
-		return failure.exposeValue()
-	}
-	state.runtime.collection.setStopped(false)
-	return nil
-}
-
-// HeapBytes reports the State's target-architecture logical Lua heap size.
-//
-// The count covers registered Lua objects and their owned execution and table
-// storage, unique retained string-backing views, and reachable immutable Prototypes.
-// It is not process RSS or Go allocator usage; opaque userdata payloads, host
-// ownership tokens, collector scratch, State infrastructure, and allocator
-// rounding are not attributed to it. HeapBytes scans the live object ledger;
-// it is a measurement operation rather than a cheap per-allocation counter.
-func (state *State) HeapBytes() (uint64, error) {
-	if err := state.checkOpen(); err != nil {
-		return 0, err
-	}
-	return state.semanticHeap().bytes, nil
-}
-
 // collectAndFinalize performs the same operation from a live native Frame.
 // Finalizers use the existing nested-call checkpoint and therefore cannot
 // yield across the collecting callback.
@@ -398,22 +414,6 @@ func (frame Frame) collectAndFinalize() (collectionResult, *Error) {
 	result := state.collectUnreachable()
 	state.resetCollectionDebt()
 	return result, state.runPendingFinalizers(&frame, nil)
-}
-
-// Collect performs one complete semantic collection from a NativeFunc and
-// runs pending userdata finalizers before returning. Finalizers may execute
-// arbitrary non-yielding Lua. Collect resumes automatic collection after
-// success. A finalizer's Lua error is returned as an *Error through the error
-// interface.
-func (frame Frame) Collect() error {
-	frame.activation()
-	frame.thread.owner.collection.setStopped(false)
-	_, failure := frame.collectAndFinalize()
-	if failure != nil {
-		return failure.exposeValue()
-	}
-	frame.thread.owner.collection.setStopped(false)
-	return nil
 }
 
 func (state *State) markErrorValue(failure *Error) {

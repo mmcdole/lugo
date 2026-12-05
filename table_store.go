@@ -56,8 +56,8 @@ func makeDeadReferenceKey(key slot) slot {
 	}
 }
 
-func (key slot) isDeadReferenceKey() bool {
-	return key.ref != nil && key.bits == deadReferenceKeyTag
+func (value slot) isDeadReferenceKey() bool {
+	return value.ref != nil && value.bits == deadReferenceKeyTag
 }
 
 func deadReferenceKeyMatches(dead, key slot) bool {

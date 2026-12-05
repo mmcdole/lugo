@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 func TestOpenOSInstallsFreshCanonicalLibrary(t *testing.T) {
@@ -197,7 +199,7 @@ return queryCount, query, nilQuery, ok, message
 		t.Fatal(err)
 	}
 	available := Number(0)
-	if hostShellAvailable() {
+	if hostos.ShellAvailable() {
 		available = Number(1)
 	}
 	if len(results) != 5 {
@@ -222,7 +224,7 @@ return queryCount, query, nilQuery, ok, message
 	missing := exec.Command(
 		filepath.Join(t.TempDir(), "missing-command-processor"),
 	)
-	if process, startErr := startChildProcess(missing); startErr == nil ||
+	if process, startErr := hostos.StartChildProcess(missing); startErr == nil ||
 		process != nil {
 		t.Fatalf("unstartable process = (%v, %v)", process, startErr)
 	}

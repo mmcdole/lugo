@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 const (
@@ -58,7 +60,7 @@ func TestOSExecuteWindowsStatusAndShellFallback(t *testing.T) {
 		"COMSPEC",
 		filepath.Join(t.TempDir(), "missing-cmd.exe"),
 	)
-	if !hostShellAvailable() {
+	if !hostos.ShellAvailable() {
 		t.Fatal("cmd.exe PATH fallback is unavailable")
 	}
 }

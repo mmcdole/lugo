@@ -23,12 +23,6 @@ var ErrInvalidUserDataType = errors.New(
 	"lua: invalid userdata type descriptor",
 )
 
-type userDataTypeRegistration struct {
-	name        string
-	payloadType reflect.Type
-	metatable   *tableObject
-}
-
 // UserDataType is a State-bound descriptor for one class of Go-backed Lua
 // userdata.
 //
@@ -85,18 +79,6 @@ func NewUserDataType[T any](
 	}
 	state.userDataTypes[name] = registration
 	return newUserDataTypeDescriptor[T](state, registration), nil
-}
-
-func newUserDataTypeDescriptor[T any](
-	state *State,
-	registration *userDataTypeRegistration,
-) *UserDataType[T] {
-	return &UserDataType[T]{
-		state:        state,
-		owner:        state.runtime,
-		registration: registration,
-		metatable:    registration.metatable.owningHandle(),
-	}
 }
 
 // Name returns the State-local registration name. A zero descriptor returns
@@ -163,6 +145,24 @@ func (descriptor *UserDataType[T]) FromArgument(
 		return zero, false
 	}
 	return descriptor.fromObject(userDataObjectFromSlot(value))
+}
+
+type userDataTypeRegistration struct {
+	name        string
+	payloadType reflect.Type
+	metatable   *tableObject
+}
+
+func newUserDataTypeDescriptor[T any](
+	state *State,
+	registration *userDataTypeRegistration,
+) *UserDataType[T] {
+	return &UserDataType[T]{
+		state:        state,
+		owner:        state.runtime,
+		registration: registration,
+		metatable:    registration.metatable.owningHandle(),
+	}
 }
 
 func (descriptor *UserDataType[T]) liveState() (*State, error) {

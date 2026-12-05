@@ -22,7 +22,7 @@ are grouped by responsibility:
 | `execute*`, `operation.go`, `metamethod.go` | Instruction execution and specialized call transitions, host Lua operations, and metamethod selection |
 | `collection.go`, `collection_control.go`, `collection_finalizer.go`, `collection_heap.go` | Object tracing/sweeping, scheduling and limits, finalizer execution, and retained heap accounting |
 | `load*`, `script_loader.go`, `debug.go`, `error.go` | Loading, script access, inspection, and failures |
-| `library*`, `io*`, `stream.go`, `process*`, `resource.go` | Standard libraries and native IO/resource machinery |
+| `library*`, `stream.go`, `resource.go`, `internal/hostos/` | Standard libraries, stream/resource machinery, and platform OS helpers |
 
 Platform-specific files remain separate because their build constraints select
 different implementations. Small ordinary helpers belong with the subsystem

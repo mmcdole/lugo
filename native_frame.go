@@ -140,14 +140,6 @@ func (frame Frame) Table(index int) (*Table, bool) {
 	return tableHandleFromSlot(value), true
 }
 
-func (frame Frame) tableObject(index int) (*tableObject, bool) {
-	value, present := frame.argument(index)
-	if !present || !value.isTable() {
-		return nil, false
-	}
-	return tableObjectFromSlot(value), true
-}
-
 // Function returns argument index and whether it is exactly a function.
 func (frame Frame) Function(index int) (*Function, bool) {
 	value, present := frame.argument(index)
@@ -155,14 +147,6 @@ func (frame Frame) Function(index int) (*Function, bool) {
 		return nil, false
 	}
 	return functionHandleFromSlot(value), true
-}
-
-func (frame Frame) functionObject(index int) (*functionObject, bool) {
-	value, present := frame.argument(index)
-	if !present || !value.isFunction() {
-		return nil, false
-	}
-	return functionObjectFromSlot(value), true
 }
 
 // UserData returns argument index and whether it is exactly Lua userdata.
@@ -174,14 +158,6 @@ func (frame Frame) UserData(index int) (*UserData, bool) {
 	return userDataHandleFromSlot(value), true
 }
 
-func (frame Frame) userDataObject(index int) (*userDataObject, bool) {
-	value, present := frame.argument(index)
-	if !present || !value.isUserData() {
-		return nil, false
-	}
-	return userDataObjectFromSlot(value), true
-}
-
 // Thread returns argument index and whether it is exactly a Lua thread.
 func (frame Frame) Thread(index int) (*Thread, bool) {
 	value, present := frame.argument(index)
@@ -189,14 +165,6 @@ func (frame Frame) Thread(index int) (*Thread, bool) {
 		return nil, false
 	}
 	return threadHandleFromSlot(value), true
-}
-
-func (frame Frame) threadObject(index int) (*threadObject, bool) {
-	value, present := frame.argument(index)
-	if !present || !value.isThread() {
-		return nil, false
-	}
-	return threadObjectFromSlot(value), true
 }
 
 // State returns the State that owns this callback.
@@ -214,10 +182,6 @@ func (frame Frame) State() *State {
 func (frame Frame) CurrentThread() *Thread {
 	frame.activation()
 	return frame.thread.owningHandle()
-}
-
-func (frame Frame) environmentObject() *tableObject {
-	return frame.activation().function.environment
 }
 
 // Return completes the callback without results.
@@ -343,69 +307,6 @@ func (frame Frame) ReturnString(value string) Outcome {
 	return frame.sealReturn(outputCount)
 }
 
-func (frame Frame) returnStringBytes(value []byte) Outcome {
-	call := frame.activation()
-	outputCount, failure := frame.prepareResults(call, 1)
-	if failure != nil {
-		return frame.sealError(failure)
-	}
-	if outputCount != 0 {
-		writeSlot(
-			&frame.thread.values[int(call.resultBase)],
-			stringSlot(frame.thread.owner.strings.makeBytes(value)),
-		)
-		frame.thread.fillNil(
-			int(call.resultBase)+1,
-			int(call.resultBase)+outputCount,
-		)
-	}
-	return frame.sealReturn(outputCount)
-}
-
-// resultWriter publishes a native result window one compact value at a time,
-// allowing variable scalar result counts without constructing a slice.
-type resultWriter struct {
-	thread      *threadObject
-	base        int
-	outputCount int
-	written     int
-}
-
-func (frame Frame) beginResults(supplied int) (resultWriter, *Error) {
-	call := frame.activation()
-	outputCount, failure := frame.prepareResults(call, supplied)
-	if failure != nil {
-		return resultWriter{}, failure
-	}
-	return resultWriter{
-		thread:      frame.thread,
-		base:        int(call.resultBase),
-		outputCount: outputCount,
-	}, nil
-}
-
-func (writer *resultWriter) put(value slot) {
-	if writer.written < writer.outputCount {
-		writeSlot(
-			&writer.thread.values[writer.base+writer.written],
-			value,
-		)
-	}
-	writer.written++
-}
-
-func (frame Frame) finishResults(writer *resultWriter) Outcome {
-	written := writer.written
-	if written > writer.outputCount {
-		written = writer.outputCount
-	}
-	writer.thread.fillNil(
-		writer.base+written,
-		writer.base+writer.outputCount,
-	)
-	return frame.sealReturn(writer.outputCount)
-}
-
 // Yield suspends the executing coroutine without yielded values.
 //
 // The borrowed Frame becomes invalid immediately. Yielding from the main
@@ -500,6 +401,161 @@ func (frame Frame) YieldArguments() Outcome {
 	return frame.sealYield(argumentCount)
 }
 
+// Throw raises an arbitrary Lua error Value and does not return.
+//
+// A native callback ends in exactly one of three ways: it returns a Return*
+// Outcome, it returns a Yield* Outcome, or it throws. Throwing rather than
+// returning a failure lets a helper called at any depth inside the callback
+// report the error, which is where argument checks usually live.
+//
+// Throw unwinds with a private panic that Lunar recovers at the native call
+// boundary, so the thrown callback reaches that boundary in the same state a
+// returned one would. Host code between the Throw and the NativeFunc must not
+// recover it; a deferred recover that swallows unknown panics strands the
+// callback and is reported as an invalid outcome.
+//
+// Throw and its siblings return nothing, so they are written as statements.
+// A guard clause reads "if !ok { frame.ThrowArgTypeError(0, lua.StringKind) }"
+// and the callback continues below it only when the check passed.
+func (frame Frame) Throw(value Value) {
+	frame.throw(frame.raise(value))
+}
+
+// ThrowString raises a string Lua error and does not return. See Throw.
+func (frame Frame) ThrowString(message string) {
+	frame.activation()
+	frame.throw(frame.raiseString(message))
+}
+
+// ThrowError raises err as a Lua error and does not return.
+//
+// The Go error is preserved as the cause, so errors.Is and errors.As still
+// find it on the *Error a protected caller receives. See Throw.
+func (frame Frame) ThrowError(err error) {
+	frame.throw(frame.raiseError(err))
+}
+
+// Rethrow propagates a *Error returned by a nested Frame operation without
+// losing its Value, category, or nested traceback, and does not return.
+// See Throw.
+func (frame Frame) Rethrow(failure *Error) {
+	frame.throw(frame.reraise(failure))
+}
+
+// ThrowArgError raises a Lua argument error and does not return.
+//
+// index is zero-based. It may name a missing argument. See Throw.
+func (frame Frame) ThrowArgError(index int, reason string) {
+	frame.throw(frame.argError(index, reason))
+}
+
+// ThrowArgTypeError raises a Lua argument-type error and does not return.
+//
+// index is zero-based and may name a missing argument. At least one distinct
+// expected kind is required. See Throw.
+func (frame Frame) ThrowArgTypeError(index int, expected ...Kind) {
+	frame.throw(frame.argTypeError(index, expected...))
+}
+
+func (frame Frame) tableObject(index int) (*tableObject, bool) {
+	value, present := frame.argument(index)
+	if !present || !value.isTable() {
+		return nil, false
+	}
+	return tableObjectFromSlot(value), true
+}
+
+func (frame Frame) functionObject(index int) (*functionObject, bool) {
+	value, present := frame.argument(index)
+	if !present || !value.isFunction() {
+		return nil, false
+	}
+	return functionObjectFromSlot(value), true
+}
+
+func (frame Frame) userDataObject(index int) (*userDataObject, bool) {
+	value, present := frame.argument(index)
+	if !present || !value.isUserData() {
+		return nil, false
+	}
+	return userDataObjectFromSlot(value), true
+}
+
+func (frame Frame) threadObject(index int) (*threadObject, bool) {
+	value, present := frame.argument(index)
+	if !present || !value.isThread() {
+		return nil, false
+	}
+	return threadObjectFromSlot(value), true
+}
+
+func (frame Frame) environmentObject() *tableObject {
+	return frame.activation().function.environment
+}
+
+func (frame Frame) returnStringBytes(value []byte) Outcome {
+	call := frame.activation()
+	outputCount, failure := frame.prepareResults(call, 1)
+	if failure != nil {
+		return frame.sealError(failure)
+	}
+	if outputCount != 0 {
+		writeSlot(
+			&frame.thread.values[int(call.resultBase)],
+			stringSlot(frame.thread.owner.strings.makeBytes(value)),
+		)
+		frame.thread.fillNil(
+			int(call.resultBase)+1,
+			int(call.resultBase)+outputCount,
+		)
+	}
+	return frame.sealReturn(outputCount)
+}
+
+// resultWriter publishes a native result window one compact value at a time,
+// allowing variable scalar result counts without constructing a slice.
+type resultWriter struct {
+	thread      *threadObject
+	base        int
+	outputCount int
+	written     int
+}
+
+func (frame Frame) beginResults(supplied int) (resultWriter, *Error) {
+	call := frame.activation()
+	outputCount, failure := frame.prepareResults(call, supplied)
+	if failure != nil {
+		return resultWriter{}, failure
+	}
+	return resultWriter{
+		thread:      frame.thread,
+		base:        int(call.resultBase),
+		outputCount: outputCount,
+	}, nil
+}
+
+func (writer *resultWriter) put(value slot) {
+	if writer.written < writer.outputCount {
+		writeSlot(
+			&writer.thread.values[writer.base+writer.written],
+			value,
+		)
+	}
+	writer.written++
+}
+
+func (frame Frame) finishResults(writer *resultWriter) Outcome {
+	written := writer.written
+	if written > writer.outputCount {
+		written = writer.outputCount
+	}
+	writer.thread.fillNil(
+		writer.base+written,
+		writer.base+writer.outputCount,
+	)
+	return frame.sealReturn(writer.outputCount)
+}
+
 func (frame Frame) raise(value Value) Outcome {
 	frame.activation()
 	if err := frame.thread.owner.accept(value); err != nil {
@@ -577,62 +633,6 @@ func (frame Frame) argTypeError(index int, expected ...Kind) Outcome {
 		expectedText,
 		actual,
 	))
-}
-
-// Throw raises an arbitrary Lua error Value and does not return.
-//
-// A native callback ends in exactly one of three ways: it returns a Return*
-// Outcome, it returns a Yield* Outcome, or it throws. Throwing rather than
-// returning a failure lets a helper called at any depth inside the callback
-// report the error, which is where argument checks usually live.
-//
-// Throw unwinds with a private panic that Lunar recovers at the native call
-// boundary, so the thrown callback reaches that boundary in the same state a
-// returned one would. Host code between the Throw and the NativeFunc must not
-// recover it; a deferred recover that swallows unknown panics strands the
-// callback and is reported as an invalid outcome.
-//
-// Throw and its siblings return nothing, so they are written as statements.
-// A guard clause reads "if !ok { frame.ThrowArgTypeError(0, lua.StringKind) }"
-// and the callback continues below it only when the check passed.
-func (frame Frame) Throw(value Value) {
-	frame.throw(frame.raise(value))
-}
-
-// ThrowString raises a string Lua error and does not return. See Throw.
-func (frame Frame) ThrowString(message string) {
-	frame.activation()
-	frame.throw(frame.raiseString(message))
-}
-
-// ThrowError raises err as a Lua error and does not return.
-//
-// The Go error is preserved as the cause, so errors.Is and errors.As still
-// find it on the *Error a protected caller receives. See Throw.
-func (frame Frame) ThrowError(err error) {
-	frame.throw(frame.raiseError(err))
-}
-
-// Rethrow propagates a *Error returned by a nested Frame operation without
-// losing its Value, category, or nested traceback, and does not return.
-// See Throw.
-func (frame Frame) Rethrow(failure *Error) {
-	frame.throw(frame.reraise(failure))
-}
-
-// ThrowArgError raises a Lua argument error and does not return.
-//
-// index is zero-based. It may name a missing argument. See Throw.
-func (frame Frame) ThrowArgError(index int, reason string) {
-	frame.throw(frame.argError(index, reason))
-}
-
-// ThrowArgTypeError raises a Lua argument-type error and does not return.
-//
-// index is zero-based and may name a missing argument. At least one distinct
-// expected kind is required. See Throw.
-func (frame Frame) ThrowArgTypeError(index int, expected ...Kind) {
-	frame.throw(frame.argTypeError(index, expected...))
 }
 
 // throw abandons the Go stack carrying an already sealed terminal Outcome.

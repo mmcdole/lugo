@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 func TestIOPopenReadUsesTheCanonicalFileSurface(t *testing.T) {
@@ -706,10 +708,10 @@ func TestOpenHostShellPipeDoesNotSpawnAfterCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	pipe, process, err, cancelled := openHostShellPipe(
+	pipe, process, err, cancelled := hostos.OpenShellPipe(
 		ctx,
 		"printf spawned > "+quoteShellWord(path),
-		processPipeRead,
+		hostos.PipeRead,
 	)
 	if pipe != nil || process != nil || err != nil || !cancelled {
 		t.Fatalf(

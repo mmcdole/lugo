@@ -1,5 +1,42 @@
 package lua
 
+// Prototype is immutable, verified Lua executable metadata.
+//
+// A Prototype is independent of any State and may be shared safely among
+// States. Its executable arrays and constants are private. Strings retained by
+// constants are immutable and do not refer back to a State.
+type Prototype struct {
+	sourceName  *internedText
+	lineDefined uint32
+	lastLine    uint32
+	code        []instruction
+	constants   []slot
+	children    []*Prototype
+	debug       *prototypeDebug
+	parameters  uint8
+	registers   uint8
+	upvalues    uint8
+	varargFlags uint8
+	metadata    uint32
+}
+
+// SourceName returns the source identifier recorded by the compiler or
+// loader.
+func (prototype *Prototype) SourceName() string {
+	if prototype == nil {
+		return ""
+	}
+	return prototypeStringText(prototype.sourceName)
+}
+
+// LineRange returns the inclusive source line range for prototype.
+func (prototype *Prototype) LineRange() (first, last int) {
+	if prototype == nil {
+		return 0, 0
+	}
+	return int(prototype.lineDefined), int(prototype.lastLine)
+}
+
 const (
 	varargHasArg   = 1
 	varargIsVararg = 2
@@ -25,26 +62,6 @@ type prototypeDebug struct {
 	upvalues []*internedText
 }
 
-// Prototype is immutable, verified Lua executable metadata.
-//
-// A Prototype is independent of any State and may be shared safely among
-// States. Its executable arrays and constants are private. Strings retained by
-// constants are immutable and do not refer back to a State.
-type Prototype struct {
-	sourceName  *internedText
-	lineDefined uint32
-	lastLine    uint32
-	code        []instruction
-	constants   []slot
-	children    []*Prototype
-	debug       *prototypeDebug
-	parameters  uint8
-	registers   uint8
-	upvalues    uint8
-	varargFlags uint8
-	metadata    uint32
-}
-
 func (prototype *Prototype) isSealed() bool {
 	return prototype != nil &&
 		prototype.metadata&prototypeSealedBit != 0
@@ -65,23 +82,6 @@ func (prototype *Prototype) schedulingBytes() uint64 {
 		return 0
 	}
 	return uint64(prototype.metadata & prototypeRetainedMask)
-}
-
-// SourceName returns the source identifier recorded by the compiler or
-// loader.
-func (prototype *Prototype) SourceName() string {
-	if prototype == nil {
-		return ""
-	}
-	return prototypeStringText(prototype.sourceName)
-}
-
-// LineRange returns the inclusive source line range for prototype.
-func (prototype *Prototype) LineRange() (first, last int) {
-	if prototype == nil {
-		return 0, 0
-	}
-	return int(prototype.lineDefined), int(prototype.lastLine)
 }
 
 // lineAt returns the source line associated with an instruction. It returns

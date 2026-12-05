@@ -150,6 +150,22 @@ func (err *Error) Value() Value {
 	return err.value
 }
 
+// Category returns the broad error category.
+func (err *Error) Category() ErrorCategory {
+	if err == nil {
+		return RuntimeError
+	}
+	return err.category
+}
+
+// Traceback returns an owned copy of the traceback.
+func (err *Error) Traceback() []TraceFrame {
+	if err == nil || len(err.traceback) == 0 {
+		return nil
+	}
+	return append([]TraceFrame(nil), err.traceback...)
+}
+
 func (err *Error) valueSlot() (slot, bool) {
 	if err == nil {
 		return slot{}, false
@@ -201,22 +217,6 @@ func exposeLuaError(err error) error {
 		failure.exposeValue()
 	}
 	return err
-}
-
-// Category returns the broad error category.
-func (err *Error) Category() ErrorCategory {
-	if err == nil {
-		return RuntimeError
-	}
-	return err.category
-}
-
-// Traceback returns an owned copy of the traceback.
-func (err *Error) Traceback() []TraceFrame {
-	if err == nil || len(err.traceback) == 0 {
-		return nil
-	}
-	return append([]TraceFrame(nil), err.traceback...)
 }
 
 func newSourceSyntaxError(

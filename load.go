@@ -10,6 +10,85 @@ import (
 // ErrInvalidPrototype reports a nil or invalid Prototype.
 var ErrInvalidPrototype = errors.New("lua: invalid prototype")
 
+// Compile compiles source as a Lua 5.1 chunk into an immutable, State-neutral
+// Prototype.
+//
+// The returned Prototype may be shared by multiple States. Compile does not
+// retain source. sourceName is retained for diagnostics and debug information;
+// names beginning with '@' or '=' follow Lua 5.1's file-name and literal-name
+// conventions. Syntax failures are returned as *Error values with category
+// SyntaxError.
+func Compile(sourceName, source string) (*Prototype, error) {
+	prototype, syntaxError := compileSource(sourceName, source)
+	if syntaxError != nil {
+		return nil, syntaxError
+	}
+	return prototype, nil
+}
+
+// LoadString loads a Lua 5.1 source or native binary chunk and returns a new
+// Lua Function in the executing Thread's global environment. Outside a
+// callback, that is the main Thread's environment. LoadString does not execute
+// the resulting chunk.
+func (state *State) LoadString(
+	sourceName string,
+	source string,
+) (*Function, error) {
+	return state.loadString(state.ambient, sourceName, source)
+}
+
+// LoadPrototype returns a new Lua Function over prototype in the executing
+// Thread's global environment. Outside a callback, that is the main Thread's
+// environment.
+//
+// Prototype is immutable and State-neutral. Loading the same Prototype in
+// multiple States creates distinct Functions while sharing executable
+// metadata. Root upvalues are initialized to Lua nil, matching Lua 5.1's
+// loader.
+func (state *State) LoadPrototype(
+	prototype *Prototype,
+) (*Function, error) {
+	if err := state.checkOpen(); err != nil {
+		return nil, err
+	}
+	if !prototype.isSealed() {
+		return nil, ErrInvalidPrototype
+	}
+	return state.loadPrototypeObject(prototype).owningHandle(), nil
+}
+
+// DoString loads and executes a Lua 5.1 source or native binary chunk.
+//
+// sourceName is retained for diagnostics and debug information. The returned
+// slice and its Values are owned by the caller and remain valid across later
+// calls and after State.Close. DoString is equivalent to LoadString followed
+// by Call.
+func (state *State) DoString(
+	sourceName string,
+	source string,
+) ([]Value, error) {
+	chunk, err := state.LoadString(sourceName, source)
+	if err != nil {
+		return nil, err
+	}
+	return state.Call(chunk.Value())
+}
+
+// DoFile opens path through the State's ScriptLoader, then loads and executes
+// a Lua 5.1 source or native binary chunk.
+//
+// The source name is "@" followed by path. A leading Unix interpreter line is
+// ignored in the same way as Lua 5.1's loadfile. The returned slice and its
+// Values are owned by the caller and remain valid across later calls and after
+// State.Close. DoFile is equivalent to LoadFile followed by Call.
+func (state *State) DoFile(path string) ([]Value, error) {
+	chunk, err := state.LoadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return state.Call(chunk.Value())
+}
+
 const loadContextPollBytes = 64 << 10
 
 // loadControl bounds one load independently of the runtime value stack. Input
@@ -394,33 +473,6 @@ func (input *chunkInput) ensurePiece() error {
 	return nil
 }
 
-// Compile compiles source as a Lua 5.1 chunk into an immutable, State-neutral
-// Prototype.
-//
-// The returned Prototype may be shared by multiple States. Compile does not
-// retain source. sourceName is retained for diagnostics and debug information;
-// names beginning with '@' or '=' follow Lua 5.1's file-name and literal-name
-// conventions. Syntax failures are returned as *Error values with category
-// SyntaxError.
-func Compile(sourceName, source string) (*Prototype, error) {
-	prototype, syntaxError := compileSource(sourceName, source)
-	if syntaxError != nil {
-		return nil, syntaxError
-	}
-	return prototype, nil
-}
-
-// LoadString loads a Lua 5.1 source or native binary chunk and returns a new
-// Lua Function in the executing Thread's global environment. Outside a
-// callback, that is the main Thread's environment. LoadString does not execute
-// the resulting chunk.
-func (state *State) LoadString(
-	sourceName string,
-	source string,
-) (*Function, error) {
-	return state.loadString(state.ambient, sourceName, source)
-}
-
 func (state *State) loadString(
 	ctx context.Context,
 	sourceName string,
@@ -500,26 +552,6 @@ func loadInputPrototype(
 	return compileInput(sourceName, input)
 }
 
-// LoadPrototype returns a new Lua Function over prototype in the executing
-// Thread's global environment. Outside a callback, that is the main Thread's
-// environment.
-//
-// Prototype is immutable and State-neutral. Loading the same Prototype in
-// multiple States creates distinct Functions while sharing executable
-// metadata. Root upvalues are initialized to Lua nil, matching Lua 5.1's
-// loader.
-func (state *State) LoadPrototype(
-	prototype *Prototype,
-) (*Function, error) {
-	if err := state.checkOpen(); err != nil {
-		return nil, err
-	}
-	if !prototype.isSealed() {
-		return nil, ErrInvalidPrototype
-	}
-	return state.loadPrototypeObject(prototype).owningHandle(), nil
-}
-
 func (state *State) loadPrototypeObject(
 	prototype *Prototype,
 ) *functionObject {
@@ -544,36 +576,4 @@ func (state *State) loadPrototypeObject(
 	)
 	state.chargePrototypeTree(prototype)
 	return function
-}
-
-// DoString loads and executes a Lua 5.1 source or native binary chunk.
-//
-// sourceName is retained for diagnostics and debug information. The returned
-// slice and its Values are owned by the caller and remain valid across later
-// calls and after State.Close. DoString is equivalent to LoadString followed
-// by Call.
-func (state *State) DoString(
-	sourceName string,
-	source string,
-) ([]Value, error) {
-	chunk, err := state.LoadString(sourceName, source)
-	if err != nil {
-		return nil, err
-	}
-	return state.Call(chunk.Value())
-}
-
-// DoFile opens path through the State's ScriptLoader, then loads and executes
-// a Lua 5.1 source or native binary chunk.
-//
-// The source name is "@" followed by path. A leading Unix interpreter line is
-// ignored in the same way as Lua 5.1's loadfile. The returned slice and its
-// Values are owned by the caller and remain valid across later calls and after
-// State.Close. DoFile is equivalent to LoadFile followed by Call.
-func (state *State) DoFile(path string) ([]Value, error) {
-	chunk, err := state.LoadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return state.Call(chunk.Value())
 }

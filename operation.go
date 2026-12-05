@@ -1,5 +1,233 @@
 package lua
 
+// Index applies ordinary Lua indexing on the main Thread.
+//
+// A raw table hit returns directly. Otherwise Index follows __index and may
+// execute Lua. Use Frame.Index from a native callback.
+func (state *State) Index(target, key Value) (Value, error) {
+	arguments := [2]Value{target, key}
+	return state.luaOperationValue(luaIndexOperation, arguments[:])
+}
+
+// SetIndex applies an ordinary Lua assignment on the main Thread.
+//
+// An existing table field is replaced directly. Otherwise SetIndex follows
+// __newindex and may execute Lua. Use Frame.SetIndex from a native callback.
+func (state *State) SetIndex(target, key, value Value) error {
+	arguments := [3]Value{target, key, value}
+	count, err := state.runLuaOperation(
+		luaSetIndexOperation,
+		arguments[:],
+		nil,
+	)
+	if err == nil && count != 0 {
+		panic("lua: SetIndex operation returned a result")
+	}
+	return err
+}
+
+// ToString converts value using Lua's tostring semantics.
+//
+// ToString honors __tostring and requires that metamethod to return a string.
+// It differs from Value.String, which is diagnostic and never executes Lua.
+func (state *State) ToString(value Value) (string, error) {
+	arguments := [1]Value{value}
+	result, err := state.luaOperationValue(
+		luaToStringOperation,
+		arguments[:],
+	)
+	if err != nil {
+		return "", err
+	}
+	text, ok := result.AsString()
+	if !ok {
+		panic("lua: ToString operation returned a non-string")
+	}
+	return text, nil
+}
+
+// Len applies Lua's length operator and preserves an arbitrary __len result.
+func (state *State) Len(value Value) (Value, error) {
+	arguments := [1]Value{value}
+	return state.luaOperationValue(luaLengthOperation, arguments[:])
+}
+
+// Equal applies ordinary Lua equality, including __eq where applicable.
+func (state *State) Equal(left, right Value) (bool, error) {
+	arguments := [2]Value{left, right}
+	return state.luaOperationBool(luaEqualOperation, arguments[:])
+}
+
+// Global applies ordinary Lua indexing to the main Thread's global
+// environment.
+func (state *State) Global(name string) (Value, error) {
+	return state.global(name)
+}
+
+// SetGlobal applies an ordinary Lua assignment to the main Thread's global
+// environment.
+func (state *State) SetGlobal(name string, value Value) error {
+	return state.setGlobal(name, value)
+}
+
+// ToString converts value using Lua's tostring semantics from a native
+// callback. The returned string is owned by Go.
+func (frame Frame) ToString(value Value) (string, error) {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return "", failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(value); err != nil {
+		return "", err
+	}
+	result, failure := frame.toStringSlot(slotFromValue(value), true)
+	if failure != nil {
+		return "", failure.exposeValue()
+	}
+	return stringSlotText(result), nil
+}
+
+// Len applies Lua's length operator from a native callback and preserves an
+// arbitrary __len result.
+func (frame Frame) Len(value Value) (Value, error) {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(value); err != nil {
+		return Value{}, err
+	}
+	result, failure := frame.lengthSlot(slotFromValue(value), true)
+	if failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	return result.owningValue(), nil
+}
+
+// Equal applies ordinary Lua equality from a native callback.
+func (frame Frame) Equal(left, right Value) (bool, error) {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return false, failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(left); err != nil {
+		return false, err
+	}
+	if err := frame.thread.owner.accept(right); err != nil {
+		return false, err
+	}
+	result, failure := frame.equalSlots(
+		slotFromValue(left),
+		slotFromValue(right),
+		true,
+	)
+	if failure != nil {
+		return false, failure.exposeValue()
+	}
+	return result, nil
+}
+
+// Global applies ordinary Lua indexing to the executing Thread's global
+// environment.
+func (frame Frame) Global(name string) (Value, error) {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	result, failure := frame.indexCompact(
+		slotFromTableObject(frame.thread.globals),
+		stringSlot(frame.thread.owner.strings.make(name)),
+	)
+	if failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	return result.owningValue(), nil
+}
+
+// SetGlobal applies an ordinary Lua assignment to the executing Thread's
+// global environment.
+func (frame Frame) SetGlobal(name string, value Value) error {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(value); err != nil {
+		return err
+	}
+	if failure := frame.setIndexSlots(
+		slotFromTableObject(frame.thread.globals),
+		stringSlot(frame.thread.owner.strings.make(name)),
+		slotFromValue(value),
+		true,
+	); failure != nil {
+		return failure.exposeValue()
+	}
+	return nil
+}
+
+// Index applies ordinary Lua indexing from a native callback.
+//
+// A raw table hit returns directly. Otherwise Index follows the bounded
+// __index chain and may synchronously invoke Lua. Invalid or foreign Values
+// are rejected before Lua executes. Execution failures are returned as
+// *Error; a yield across this native-call boundary becomes Lua 5.1's
+// illegal-yield failure. The borrowed Frame remains valid after Index
+// returns.
+func (frame Frame) Index(target, key Value) (Value, error) {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(target); err != nil {
+		return Value{}, err
+	}
+	if err := frame.thread.owner.accept(key); err != nil {
+		return Value{}, err
+	}
+	result, failure := frame.indexSlots(
+		slotFromValue(target),
+		slotFromValue(key),
+		true,
+	)
+	if failure != nil {
+		return Value{}, failure.exposeValue()
+	}
+	return result.owningValue(), nil
+}
+
+// SetIndex applies an ordinary Lua table assignment from a native callback.
+//
+// An existing table field is replaced directly. Otherwise SetIndex follows
+// the bounded __newindex chain and may synchronously invoke Lua. Invalid or
+// foreign Values are rejected before Lua executes. Execution failures are
+// returned as *Error; a yield across this native-call boundary becomes Lua
+// 5.1's illegal-yield failure. The borrowed Frame remains valid after SetIndex
+// returns.
+func (frame Frame) SetIndex(target, key, value Value) error {
+	frame.activation()
+	if failure := frame.thread.state.execution.pendingExit; failure != nil {
+		return failure.exposeValue()
+	}
+	if err := frame.thread.owner.accept(target); err != nil {
+		return err
+	}
+	if err := frame.thread.owner.accept(key); err != nil {
+		return err
+	}
+	if err := frame.thread.owner.accept(value); err != nil {
+		return err
+	}
+	if failure := frame.setIndexSlots(
+		slotFromValue(target),
+		slotFromValue(key),
+		slotFromValue(value),
+		true,
+	); failure != nil {
+		return failure.exposeValue()
+	}
+	return nil
+}
+
 type luaOperation uint8
 
 const (
@@ -150,70 +378,6 @@ func (state *State) luaOperationBool(
 	return value, nil
 }
 
-// Index applies ordinary Lua indexing on the main Thread.
-//
-// A raw table hit returns directly. Otherwise Index follows __index and may
-// execute Lua. Use Frame.Index from a native callback.
-func (state *State) Index(target, key Value) (Value, error) {
-	arguments := [2]Value{target, key}
-	return state.luaOperationValue(luaIndexOperation, arguments[:])
-}
-
-// SetIndex applies an ordinary Lua assignment on the main Thread.
-//
-// An existing table field is replaced directly. Otherwise SetIndex follows
-// __newindex and may execute Lua. Use Frame.SetIndex from a native callback.
-func (state *State) SetIndex(target, key, value Value) error {
-	arguments := [3]Value{target, key, value}
-	count, err := state.runLuaOperation(
-		luaSetIndexOperation,
-		arguments[:],
-		nil,
-	)
-	if err == nil && count != 0 {
-		panic("lua: SetIndex operation returned a result")
-	}
-	return err
-}
-
-// ToString converts value using Lua's tostring semantics.
-//
-// ToString honors __tostring and requires that metamethod to return a string.
-// It differs from Value.String, which is diagnostic and never executes Lua.
-func (state *State) ToString(value Value) (string, error) {
-	arguments := [1]Value{value}
-	result, err := state.luaOperationValue(
-		luaToStringOperation,
-		arguments[:],
-	)
-	if err != nil {
-		return "", err
-	}
-	text, ok := result.AsString()
-	if !ok {
-		panic("lua: ToString operation returned a non-string")
-	}
-	return text, nil
-}
-
-// Len applies Lua's length operator and preserves an arbitrary __len result.
-func (state *State) Len(value Value) (Value, error) {
-	arguments := [1]Value{value}
-	return state.luaOperationValue(luaLengthOperation, arguments[:])
-}
-
-// Equal applies ordinary Lua equality, including __eq where applicable.
-func (state *State) Equal(left, right Value) (bool, error) {
-	arguments := [2]Value{left, right}
-	return state.luaOperationBool(luaEqualOperation, arguments[:])
-}
-
-// Global applies ordinary Lua indexing to the main Thread's global
-// environment.
-func (state *State) Global(name string) (Value, error) {
-	return state.global(name)
-}
-
 func (state *State) global(
 	name string,
 ) (Value, error) {
@@ -225,12 +389,6 @@ func (state *State) global(
 		state.String(name),
 	}
 	return state.luaOperationValue(luaIndexOperation, arguments[:])
-}
-
-// SetGlobal applies an ordinary Lua assignment to the main Thread's global
-// environment.
-func (state *State) SetGlobal(name string, value Value) error {
-	return state.setGlobal(name, value)
 }
 
 func (state *State) setGlobal(
@@ -254,23 +412,6 @@ func (state *State) setGlobal(
 		panic("lua: SetGlobal operation returned a result")
 	}
 	return err
-}
-
-// ToString converts value using Lua's tostring semantics from a native
-// callback. The returned string is owned by Go.
-func (frame Frame) ToString(value Value) (string, error) {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return "", failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(value); err != nil {
-		return "", err
-	}
-	result, failure := frame.toStringSlot(slotFromValue(value), true)
-	if failure != nil {
-		return "", failure.exposeValue()
-	}
-	return stringSlotText(result), nil
 }
 
 func (frame Frame) toStringSlot(
@@ -313,23 +454,6 @@ func (frame Frame) toStringSlot(
 	), nil
 }
 
-// Len applies Lua's length operator from a native callback and preserves an
-// arbitrary __len result.
-func (frame Frame) Len(value Value) (Value, error) {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(value); err != nil {
-		return Value{}, err
-	}
-	result, failure := frame.lengthSlot(slotFromValue(value), true)
-	if failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	return result.owningValue(), nil
-}
-
 func (frame Frame) lengthSlot(
 	value slot,
 	admitArgument bool,
@@ -364,29 +488,6 @@ func (frame Frame) lengthSlot(
 		)
 	}
 	return frame.callCompactOne(method, arguments[:])
-}
-
-// Equal applies ordinary Lua equality from a native callback.
-func (frame Frame) Equal(left, right Value) (bool, error) {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return false, failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(left); err != nil {
-		return false, err
-	}
-	if err := frame.thread.owner.accept(right); err != nil {
-		return false, err
-	}
-	result, failure := frame.equalSlots(
-		slotFromValue(left),
-		slotFromValue(right),
-		true,
-	)
-	if failure != nil {
-		return false, failure.exposeValue()
-	}
-	return result, nil
 }
 
 func (frame Frame) equalSlots(
@@ -425,74 +526,6 @@ func (frame Frame) equalSlots(
 		return false, failure
 	}
 	return truthySlot(result), nil
-}
-
-// Global applies ordinary Lua indexing to the executing Thread's global
-// environment.
-func (frame Frame) Global(name string) (Value, error) {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	result, failure := frame.indexCompact(
-		slotFromTableObject(frame.thread.globals),
-		stringSlot(frame.thread.owner.strings.make(name)),
-	)
-	if failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	return result.owningValue(), nil
-}
-
-// SetGlobal applies an ordinary Lua assignment to the executing Thread's
-// global environment.
-func (frame Frame) SetGlobal(name string, value Value) error {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(value); err != nil {
-		return err
-	}
-	if failure := frame.setIndexSlots(
-		slotFromTableObject(frame.thread.globals),
-		stringSlot(frame.thread.owner.strings.make(name)),
-		slotFromValue(value),
-		true,
-	); failure != nil {
-		return failure.exposeValue()
-	}
-	return nil
-}
-
-// Index applies ordinary Lua indexing from a native callback.
-//
-// A raw table hit returns directly. Otherwise Index follows the bounded
-// __index chain and may synchronously invoke Lua. Invalid or foreign Values
-// are rejected before Lua executes. Execution failures are returned as
-// *Error; a yield across this native-call boundary becomes Lua 5.1's
-// illegal-yield failure. The borrowed Frame remains valid after Index
-// returns.
-func (frame Frame) Index(target, key Value) (Value, error) {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(target); err != nil {
-		return Value{}, err
-	}
-	if err := frame.thread.owner.accept(key); err != nil {
-		return Value{}, err
-	}
-	result, failure := frame.indexSlots(
-		slotFromValue(target),
-		slotFromValue(key),
-		true,
-	)
-	if failure != nil {
-		return Value{}, failure.exposeValue()
-	}
-	return result.owningValue(), nil
 }
 
 func (frame Frame) indexCompact(target, key slot) (slot, *Error) {
@@ -550,39 +583,6 @@ func (frame Frame) indexSlots(
 		targetBoundary = false
 	}
 	return nilSlot, libraryFailure(frame, "loop in gettable")
-}
-
-// SetIndex applies an ordinary Lua table assignment from a native callback.
-//
-// An existing table field is replaced directly. Otherwise SetIndex follows
-// the bounded __newindex chain and may synchronously invoke Lua. Invalid or
-// foreign Values are rejected before Lua executes. Execution failures are
-// returned as *Error; a yield across this native-call boundary becomes Lua
-// 5.1's illegal-yield failure. The borrowed Frame remains valid after SetIndex
-// returns.
-func (frame Frame) SetIndex(target, key, value Value) error {
-	frame.activation()
-	if failure := frame.thread.state.execution.pendingExit; failure != nil {
-		return failure.exposeValue()
-	}
-	if err := frame.thread.owner.accept(target); err != nil {
-		return err
-	}
-	if err := frame.thread.owner.accept(key); err != nil {
-		return err
-	}
-	if err := frame.thread.owner.accept(value); err != nil {
-		return err
-	}
-	if failure := frame.setIndexSlots(
-		slotFromValue(target),
-		slotFromValue(key),
-		slotFromValue(value),
-		true,
-	); failure != nil {
-		return failure.exposeValue()
-	}
-	return nil
 }
 
 func (frame Frame) setIndexCompact(

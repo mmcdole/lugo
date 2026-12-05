@@ -45,21 +45,6 @@ func (err *ResultCapacityError) Results() []Value {
 	return results
 }
 
-func newResultCapacityError(
-	results []slot,
-	available int,
-) *ResultCapacityError {
-	owned := make([]Value, len(results))
-	for index := range results {
-		owned[index] = results[index].owningValue()
-	}
-	return &ResultCapacityError{
-		Required:  len(results),
-		Available: available,
-		results:   owned,
-	}
-}
-
 // Call invokes callable in protected mode on state's main Thread.
 //
 // Callable may be a Function or a value with a Function-valued __call
@@ -182,6 +167,21 @@ func (state *State) CallInto(
 		allResults,
 	)
 	return count, err
+}
+
+func newResultCapacityError(
+	results []slot,
+	available int,
+) *ResultCapacityError {
+	owned := make([]Value, len(results))
+	for index := range results {
+		owned[index] = results[index].owningValue()
+	}
+	return &ResultCapacityError{
+		Required:  len(results),
+		Available: available,
+		results:   owned,
+	}
 }
 
 func validateFixedResultCount(resultCount int) error {

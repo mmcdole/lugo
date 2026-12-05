@@ -5,8 +5,6 @@ import (
 	"unsafe"
 )
 
-const nativeFunctionSlotFlag = uint64(1) << 8
-
 // Function is an opaque owning handle for a Lua or native function.
 //
 // Repeated publication of the same live Lua function returns the same handle
@@ -15,6 +13,33 @@ const nativeFunctionSlotFlag = uint64(1) << 8
 //
 // Function must not be copied after first use. Retain and pass its pointer.
 type Function hostToken
+
+// Value returns the owning Lua value for function.
+func (function *Function) Value() Value {
+	token := function.token()
+	if token == nil ||
+		token.owner == nil ||
+		token.object == nil ||
+		token.kind != FunctionKind {
+		return Value{}
+	}
+	value := Value{ref: unsafe.Pointer(token), bits: uint64(FunctionKind)}
+	runtime.KeepAlive(function)
+	return value
+}
+
+// Prototype returns function's immutable Prototype.
+func (function *Function) Prototype() *Prototype {
+	object := function.runtimeObject()
+	if object == nil {
+		return nil
+	}
+	prototype := object.prototype
+	runtime.KeepAlive(function)
+	return prototype
+}
+
+const nativeFunctionSlotFlag = uint64(1) << 8
 
 type functionObject struct {
 	objectHeader
@@ -112,20 +137,6 @@ func newNativeFunctionOwned(
 	return &allocation.functionObject
 }
 
-// Value returns the owning Lua value for function.
-func (function *Function) Value() Value {
-	token := function.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != FunctionKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(FunctionKind)}
-	runtime.KeepAlive(function)
-	return value
-}
-
 func (function *Function) token() *hostToken {
 	return (*hostToken)(function)
 }
@@ -183,17 +194,6 @@ func functionObjectFromSlot(value slot) *functionObject {
 
 func functionHandleFromSlot(value slot) *Function {
 	return functionObjectFromSlot(value).owningHandle()
-}
-
-// Prototype returns function's immutable Prototype.
-func (function *Function) Prototype() *Prototype {
-	object := function.runtimeObject()
-	if object == nil {
-		return nil
-	}
-	prototype := object.prototype
-	runtime.KeepAlive(function)
-	return prototype
 }
 
 // nativeBodyUnchecked returns the body of a canonical native Function.

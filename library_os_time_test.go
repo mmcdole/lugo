@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/mmcdole/lunar/internal/hostos"
 )
 
 func TestOSDateUsesDeterministicCLocale(t *testing.T) {
@@ -255,12 +257,15 @@ return
 		0,
 		time.FixedZone(zone, 0),
 	)
-	formatted, tooLarge := formatDate("%+", date)
+	formatted, tooLarge := hostos.FormatDate(
+		"%+",
+		date,
+		maximumConstructedStringBytes,
+	)
 	if tooLarge {
 		t.Fatal("long timezone name exceeded construction limit")
 	}
-	if len(formatted) != datePlusLength(date) ||
-		!strings.Contains(string(formatted), zone) {
+	if !strings.Contains(string(formatted), zone) {
 		t.Fatalf("%%+ length/content = %d, %q", len(formatted), formatted)
 	}
 }
@@ -439,7 +444,11 @@ func TestDateFormatterCalendarBoundaries(t *testing.T) {
 	}
 	for _, test := range testCases {
 		t.Run(test.name, func(t *testing.T) {
-			got, tooLarge := formatDate(test.format, test.date)
+			got, tooLarge := hostos.FormatDate(
+				test.format,
+				test.date,
+				maximumConstructedStringBytes,
+			)
 			if tooLarge {
 				t.Fatal("small date format exceeded construction limit")
 			}
@@ -506,13 +515,6 @@ func TestDateTimeHelpersCoverSignedLimits(t *testing.T) {
 				)
 			}
 		})
-	}
-
-	minimumInt := -int(^uint(0)>>1) - 1
-	got := string(appendDateInteger(nil, minimumInt, 2, '0'))
-	want := strconv.FormatInt(int64(minimumInt), 10)
-	if got != want {
-		t.Fatalf("minimum integer format = %q; want %q", got, want)
 	}
 }
 

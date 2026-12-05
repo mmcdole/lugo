@@ -1,6 +1,10 @@
 package lua
 
-import "os"
+import (
+	"os"
+
+	"github.com/mmcdole/lunar/internal/hostos"
+)
 
 var osLibraryFunctions = [...]struct {
 	name  string
@@ -72,7 +76,7 @@ func osGetEnvironment(frame Frame) Outcome {
 func osExecute(frame Frame) Outcome {
 	value, present := frame.argument(0)
 	if !present || value.isNil() {
-		if hostShellAvailable() {
+		if hostos.ShellAvailable() {
 			return frame.ReturnNumber(1)
 		}
 		return frame.ReturnNumber(0)
@@ -81,7 +85,7 @@ func osExecute(frame Frame) Outcome {
 	if !ok {
 		return libraryArgumentTypeError(frame, 0, "string")
 	}
-	status, cancelled := executeHostShell(
+	status, cancelled := hostos.ExecuteShell(
 		frame.Context(),
 		luaCString(command),
 	)

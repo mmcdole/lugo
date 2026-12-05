@@ -7,10 +7,9 @@ import (
 )
 
 const (
-	defaultIOReadLimit     = maximumConstructedStringBytes
-	maximumIONumberBytes   = 64 << 10
-	ioReadContextPollBytes = 64 << 10
-	maximumIOReadSlack     = 4 << 10
+	defaultIOReadLimit   = maximumConstructedStringBytes
+	maximumIONumberBytes = 64 << 10
+	maximumIOReadSlack   = 4 << 10
 )
 
 var (

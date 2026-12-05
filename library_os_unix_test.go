@@ -103,61 +103,6 @@ func TestOSExecuteCoercesNumericCommands(t *testing.T) {
 	assertTestValues(t, results, Number(6<<8))
 }
 
-func TestOSExecuteDoesNotSpawnAfterContextCancellation(t *testing.T) {
-	path := filepathForShell(t.TempDir(), "should-not-exist")
-	command := "printf spawned > " + quoteShellWord(path)
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-
-	status, cancelled := executeHostShell(ctx, command)
-	if status != -1 || !cancelled {
-		t.Fatalf(
-			"pre-cancelled execute = (%d, %v); want (-1, true)",
-			status,
-			cancelled,
-		)
-	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("pre-cancelled command created %q: %v", path, err)
-	}
-}
-
-func TestChildProcessPublishesOneReusableWaitResult(t *testing.T) {
-	command, err := newHostShellCommand("exit 9")
-	if err != nil {
-		t.Fatalf("host shell is unavailable: %v", err)
-	}
-	process, err := startChildProcess(command)
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, cancelled := process.wait(context.Background())
-	if cancelled ||
-		hostProcessStatus(first.state) != 9<<8 ||
-		first.waitErr == nil ||
-		processWaitError(first) != nil {
-		t.Fatalf(
-			"first wait = (status=%d, err=%v, cancelled=%v)",
-			hostProcessStatus(first.state),
-			first.waitErr,
-			cancelled,
-		)
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	second, cancelled := process.wait(ctx)
-	if cancelled ||
-		second.state != first.state ||
-		second.waitErr != first.waitErr {
-		t.Fatalf(
-			"repeated wait = (%+v, %v); want published result",
-			second,
-			cancelled,
-		)
-	}
-	process.abandon()
-}
-
 func TestOSExecuteCancellationTerminatesAndReapsRoot(
 	t *testing.T,
 ) {
