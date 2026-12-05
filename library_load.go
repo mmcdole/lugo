@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"errors"
 	"io"
 	"strings"
 )
@@ -203,7 +204,8 @@ func returnLoadResult(
 		)
 	}
 
-	failure, luaFailure := err.(*Error)
+	var failure *Error
+	luaFailure := errors.As(err, &failure)
 	if luaFailure && isHostControlFailure(failure) {
 		return frame.reraise(failure)
 	}
@@ -221,8 +223,8 @@ func returnLoadResult(
 }
 
 func raiseDoFileError(frame Frame, err error) Outcome {
-	failure, luaFailure := err.(*Error)
-	if !luaFailure {
+	var failure *Error
+	if !errors.As(err, &failure) {
 		message := err.Error()
 		return frame.sealError(&Error{
 			value:       frame.thread.state.String(message),
@@ -232,7 +234,7 @@ func raiseDoFileError(frame Frame, err error) Outcome {
 		})
 	}
 	switch failure.category {
-	case ContextError, ExitError, RuntimeError, ResourceError:
+	case ContextError, LimitError, ExitError, RuntimeError, ResourceError:
 		return frame.reraise(failure)
 	default:
 		// Loading failures are values raised by dofile. Reclassify syntax

@@ -34,7 +34,16 @@ type debugActivation struct {
 func (thread *threadObject) debugActivation(
 	level int,
 ) (debugActivation, bool) {
-	index, status := thread.logicalFrameIndex(level)
+	if level < 0 {
+		return debugActivation{}, false
+	}
+	return thread.debugActivationAt(uint64(level))
+}
+
+func (thread *threadObject) debugActivationAt(
+	level uint64,
+) (debugActivation, bool) {
+	index, status := thread.logicalFrameIndexUint64(level)
 	switch status {
 	case logicalFramePhysical:
 		return debugActivation{

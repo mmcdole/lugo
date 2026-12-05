@@ -1,7 +1,9 @@
 package lua
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -331,4 +333,89 @@ func TestFrameThrowInsideCoroutine(t *testing.T) {
 	if status != ThreadDead {
 		t.Fatalf("status after a thrown failure = %v; want ThreadDead", status)
 	}
+}
+
+func TestFrameThrowPreservesWrappedHostControlErrorsAndExpiredContext(t *testing.T) {
+	t.Run("wrapped ContextError stays uncatchable by pcall", func(t *testing.T) {
+		state, err := New(Options{Libraries: CoreLibraries()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		inner, err := state.NewNativeFunction(func(frame Frame) Outcome {
+			cancel()
+			return frame.Return()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		outer, err := state.NewNativeFunction(func(frame Frame) Outcome {
+			_, err := frame.Call(inner.Value())
+			if err != nil {
+				frame.ThrowError(fmt.Errorf("wrapped: %w", err))
+			}
+			return frame.Return()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.SetGlobal("outer", outer.Value()); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.SetContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = state.RemoveContext() }()
+
+		_, err = state.DoString("@wrap.lua", "return pcall(outer)")
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Category() != ContextError {
+			t.Fatalf("wrapped ThrowError = %#v; want ContextError", err)
+		}
+	})
+
+	t.Run("context expiry during callback overrides ThrowString before xpcall handler", func(t *testing.T) {
+		state, err := New(Options{Libraries: CoreLibraries()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		failing, err := state.NewNativeFunction(func(frame Frame) Outcome {
+			cancel()
+			frame.ThrowString("ordinary failure")
+			panic("unreachable")
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.SetGlobal("failing", failing.Value()); err != nil {
+			t.Fatal(err)
+		}
+		if err := state.SetContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = state.RemoveContext() }()
+
+		_, err = state.DoString("@xp.lua", `
+handler_ran = false
+return xpcall(failing, function(e)
+  handler_ran = true
+  return e
+end)
+`)
+		var failure *Error
+		if !errors.As(err, &failure) || failure.Category() != ContextError {
+			t.Fatalf("ThrowString after cancel = %#v; want ContextError", err)
+		}
+		ran, _ := state.RawGlobal("handler_ran")
+		if b, ok := ran.AsBool(); !ok || b {
+			t.Fatalf("xpcall handler ran despite cancelled context: %v", ran)
+		}
+	})
 }

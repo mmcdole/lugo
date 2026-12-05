@@ -1,5 +1,7 @@
 package lua
 
+import "errors"
+
 // Call invokes callable synchronously and in protected mode on the Thread
 // executing frame.
 //
@@ -410,7 +412,8 @@ func (frame Frame) raiseError(err error) Outcome {
 	if err == nil {
 		panic("lua: nil Go error")
 	}
-	if failure, ok := err.(*Error); ok {
+	var failure *Error
+	if errors.As(err, &failure) {
 		return frame.reraise(failure)
 	}
 	message := err.Error()

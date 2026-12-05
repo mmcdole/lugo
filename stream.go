@@ -578,8 +578,9 @@ func (recorder *readFailureRecorder) hasPendingContextFailure() bool {
 	if recorder == nil || recorder.pending == nil {
 		return false
 	}
-	failure, ok := recorder.pending.cause.(*Error)
-	return ok && failure.Category() == ContextError
+	var failure *Error
+	return errors.As(recorder.pending.cause, &failure) &&
+		failure.Category() == ContextError
 }
 
 func (recorder *readFailureRecorder) Read(

@@ -750,12 +750,30 @@ func (thread *threadObject) logicalFrame(
 // it returns the surviving physical frame's index together with
 // logicalFrameTail; callers must not treat that activation as the replaced
 // function.
+func (thread *threadObject) logicalFrameCount() uint64 {
+	var total uint64
+	for index := len(thread.frames) - 1; index >= 0; index-- {
+		total++
+		frame := &thread.frames[index]
+		if frame.function != nil && frame.function.prototype != nil {
+			total += uint64(frame.tailCalls)
+		}
+	}
+	return total
+}
+
 func (thread *threadObject) logicalFrameIndex(
 	level int,
 ) (int, logicalFrameStatus) {
 	if level < 0 {
 		return -1, logicalFrameMissing
 	}
+	return thread.logicalFrameIndexUint64(uint64(level))
+}
+
+func (thread *threadObject) logicalFrameIndexUint64(
+	level uint64,
+) (int, logicalFrameStatus) {
 	remaining := level
 	for index := len(thread.frames) - 1; index >= 0; index-- {
 		if remaining == 0 {
@@ -767,10 +785,10 @@ func (thread *threadObject) logicalFrameIndex(
 			continue
 		}
 		tailCalls := uint64(frame.tailCalls)
-		if uint64(remaining) < tailCalls {
+		if remaining < tailCalls {
 			return index, logicalFrameTail
 		}
-		remaining -= int(tailCalls)
+		remaining -= tailCalls
 	}
 	return -1, logicalFrameMissing
 }

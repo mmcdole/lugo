@@ -229,19 +229,20 @@ func invokeNativeCall(thread *threadObject) (failure *Error) {
 			recovered := recover()
 			if thrown, ok := recovered.(nativeThrow); ok &&
 				thrown.token == token {
-				// Mirror the returned-error path, whose outcome this
-				// already is: the frames stay for the failure to unwind,
-				// and a pending exit outranks the callback's failure.
-				// One divergence: the returned path polls the context
-				// after the callback, so an expired context overrides
-				// the callback's error there but not here. The next
-				// instruction-level poll fires the same ContextError, so
-				// the difference is a few instructions of visibility,
-				// not outcome.
+				// Mirror the returned-error path: the frames stay for the
+				// failure to unwind, a pending exit outranks the callback's
+				// failure, and an expired context overrides ordinary throws.
 				callbackReturned = true
 				failure = thrown.outcome.failure
 				if pending := thread.state.execution.pendingExit; pending != nil {
 					failure = pending
+				} else if thread.contextBudget != 0 &&
+					failure.category != ExitError {
+					if ctxFailure := pollExecutionContext(
+						thread,
+					); ctxFailure != nil {
+						failure = ctxFailure
+					}
 				}
 			} else {
 				propagate = recovered

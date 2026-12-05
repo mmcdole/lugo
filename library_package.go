@@ -396,7 +396,8 @@ func packageLuaLoader(frame Frame) Outcome {
 		&control,
 	)
 	if failure != nil {
-		if luaFailure, ok := failure.(*Error); ok {
+		var luaFailure *Error
+		if errors.As(failure, &luaFailure) {
 			return frame.sealError(luaFailure)
 		}
 		sourceFailure := libraryFailure(frame, "%s", failure.Error())
@@ -415,9 +416,10 @@ func packageLuaLoader(frame Frame) Outcome {
 		&control,
 	)
 	if err != nil {
-		if luaFailure, ok := err.(*Error); ok {
+		var luaFailure *Error
+		if errors.As(err, &luaFailure) {
 			switch luaFailure.category {
-			case ContextError, ResourceError:
+			case ContextError, LimitError, ExitError, ResourceError:
 				return frame.sealError(luaFailure)
 			}
 		}
@@ -496,6 +498,10 @@ func packageFindSource(
 		)
 		if err == nil {
 			return reader, filename, "", nil
+		}
+		var luaFailure *Error
+		if errors.As(err, &luaFailure) && isHostControlFailure(luaFailure) {
+			return nil, "", "", luaFailure
 		}
 		if !errors.Is(err, fs.ErrNotExist) &&
 			!frame.thread.state.scriptLoader.searchSkipsOpenErrors {

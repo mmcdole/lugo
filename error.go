@@ -1,6 +1,7 @@
 package lua
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -213,10 +214,28 @@ func (err *Error) exposeValue() *Error {
 }
 
 func exposeLuaError(err error) error {
-	if failure, ok := err.(*Error); ok {
+	if failure, ok := asLuaError(err); ok {
 		failure.exposeValue()
 	}
 	return err
+}
+
+func asLuaError(err error) (*Error, bool) {
+	if err == nil {
+		return nil, false
+	}
+	if failure, ok := err.(*Error); ok {
+		return failure, true
+	}
+	return asWrappedLuaError(err)
+}
+
+func asWrappedLuaError(err error) (*Error, bool) {
+	var failure *Error
+	if errors.As(err, &failure) {
+		return failure, true
+	}
+	return nil, false
 }
 
 func newSourceSyntaxError(
