@@ -1,15 +1,17 @@
-package lua
+package lua_test
 
 import (
 	"context"
 	"errors"
 	"testing"
 	"time"
+
+	lua "github.com/mmcdole/lunar"
 )
 
-func newDirectTestState(t *testing.T) *State {
+func newDirectTestState(t *testing.T) *lua.State {
 	t.Helper()
-	state, err := New(Options{Libraries: FullLibraries()})
+	state, err := lua.New(lua.Options{Libraries: lua.FullLibraries()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +100,7 @@ assert(count > 0)
 func TestDirectNativeCallReplacedGlobalRunsHost(t *testing.T) {
 	state := newDirectTestState(t)
 	calls := 0
-	replacement, err := state.NewNativeFunction(func(frame Frame) Outcome {
+	replacement, err := state.NewNativeFunction(func(frame lua.Frame) lua.Outcome {
 		calls++
 		return frame.ReturnNumber(42)
 	})
@@ -165,8 +167,8 @@ while true do
   local y = string.sub(s, 2, 4)
 end
 `)
-	var luaErr *Error
-	if !errors.As(err, &luaErr) || luaErr.Category() != ContextError {
+	var luaErr *lua.Error
+	if !errors.As(err, &luaErr) || luaErr.Category() != lua.ContextError {
 		t.Fatalf("err = %v; want context error", err)
 	}
 }

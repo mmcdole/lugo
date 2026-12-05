@@ -20,16 +20,7 @@ type Table hostToken
 
 // Value returns the owning Lua value for table.
 func (table *Table) Value() Value {
-	token := table.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != TableKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(TableKind)}
-	runtime.KeepAlive(table)
-	return value
+	return table.token().owningValue(TableKind)
 }
 
 // RawGet returns the value associated with key without invoking metamethods.
@@ -187,13 +178,7 @@ func (table *Table) token() *hostToken {
 }
 
 func (table *Table) runtimeObject() *tableObject {
-	token := table.token()
-	if token == nil ||
-		token.kind != TableKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*tableObject)(token.object)
+	return (*tableObject)(table.token().objectPointer(TableKind))
 }
 
 func (table *tableObject) owningHandle() *Table {

@@ -19,16 +19,7 @@ type UserData hostToken
 
 // Value returns the owning Lua value for userdata.
 func (data *UserData) Value() Value {
-	token := data.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != UserDataKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(UserDataKind)}
-	runtime.KeepAlive(data)
-	return value
+	return data.token().owningValue(UserDataKind)
 }
 
 // Data returns the Go payload. Reading the payload remains safe after the
@@ -99,13 +90,7 @@ func (data *UserData) token() *hostToken {
 }
 
 func (data *UserData) runtimeObject() *userDataObject {
-	token := data.token()
-	if token == nil ||
-		token.kind != UserDataKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*userDataObject)(token.object)
+	return (*userDataObject)(data.token().objectPointer(UserDataKind))
 }
 
 func (data *userDataObject) owningHandle() *UserData {
@@ -122,6 +107,13 @@ func (data *userDataObject) owningHandle() *UserData {
 func (data *userDataObject) owningValue() Value {
 	handle := data.owningHandle()
 	return handle.Value()
+}
+
+func slotFromUserDataObject(data *userDataObject) slot {
+	if data == nil || data.owner == nil {
+		panic("lua: invalid canonical userdata")
+	}
+	return objectSlot(UserDataKind, unsafe.Pointer(data))
 }
 
 func userDataObjectFromSlot(value slot) *userDataObject {

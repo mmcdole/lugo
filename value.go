@@ -151,58 +151,38 @@ func (value Value) AsString() (string, bool) {
 
 // AsTable returns the canonical table and whether value is a table.
 func (value Value) AsTable() (*Table, bool) {
-	if value.Kind() != TableKind {
+	token, ok := value.referenceToken(TableKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != TableKind || token.object == nil {
-		return nil, false
-	}
-	table := (*Table)(token)
-	runtime.KeepAlive(value)
-	return table, true
+	return (*Table)(token), true
 }
 
 // AsFunction returns the canonical function and whether value is a function.
 func (value Value) AsFunction() (*Function, bool) {
-	if value.Kind() != FunctionKind {
+	token, ok := value.referenceToken(FunctionKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != FunctionKind || token.object == nil {
-		return nil, false
-	}
-	function := (*Function)(token)
-	runtime.KeepAlive(value)
-	return function, true
+	return (*Function)(token), true
 }
 
 // AsUserData returns the canonical userdata and whether value is userdata.
 func (value Value) AsUserData() (*UserData, bool) {
-	if value.Kind() != UserDataKind {
+	token, ok := value.referenceToken(UserDataKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != UserDataKind || token.object == nil {
-		return nil, false
-	}
-	data := (*UserData)(token)
-	runtime.KeepAlive(value)
-	return data, true
+	return (*UserData)(token), true
 }
 
 // AsThread returns the canonical thread and whether value is a thread.
 func (value Value) AsThread() (*Thread, bool) {
-	if value.Kind() != ThreadKind {
+	token, ok := value.referenceToken(ThreadKind)
+	if !ok {
 		return nil, false
 	}
-	token := (*hostToken)(value.ref)
-	if token.kind != ThreadKind || token.object == nil {
-		return nil, false
-	}
-	thread := (*Thread)(token)
-	runtime.KeepAlive(value)
-	return thread, true
+	return (*Thread)(token), true
 }
 
 // SameObject reports reference identity.
@@ -389,11 +369,16 @@ func referenceSlotHeader(value slot) *objectHeader {
 	}
 }
 
-func slotFromUserDataObject(data *userDataObject) slot {
-	if data == nil || data.owner == nil {
-		panic("lua: invalid canonical userdata")
+func (value Value) referenceToken(kind Kind) (*hostToken, bool) {
+	if value.Kind() != kind {
+		return nil, false
 	}
-	return objectSlot(UserDataKind, unsafe.Pointer(data))
+	token := (*hostToken)(value.ref)
+	if token.kind != kind || token.object == nil {
+		return nil, false
+	}
+	runtime.KeepAlive(value)
+	return token, true
 }
 
 func (value Value) objectIdentity() unsafe.Pointer {

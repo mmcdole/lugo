@@ -152,16 +152,7 @@ func (thread *Thread) ResumeInto(
 
 // Value returns the owning Lua value for thread.
 func (thread *Thread) Value() Value {
-	token := thread.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != ThreadKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(ThreadKind)}
-	runtime.KeepAlive(thread)
-	return value
+	return thread.token().owningValue(ThreadKind)
 }
 
 // State returns the State that owns thread.
@@ -685,13 +676,7 @@ func (thread *Thread) token() *hostToken {
 }
 
 func (thread *Thread) runtimeObject() *threadObject {
-	token := thread.token()
-	if token == nil ||
-		token.kind != ThreadKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*threadObject)(token.object)
+	return (*threadObject)(thread.token().objectPointer(ThreadKind))
 }
 
 func (thread *threadObject) owningHandle() *Thread {

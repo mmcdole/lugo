@@ -16,16 +16,7 @@ type Function hostToken
 
 // Value returns the owning Lua value for function.
 func (function *Function) Value() Value {
-	token := function.token()
-	if token == nil ||
-		token.owner == nil ||
-		token.object == nil ||
-		token.kind != FunctionKind {
-		return Value{}
-	}
-	value := Value{ref: unsafe.Pointer(token), bits: uint64(FunctionKind)}
-	runtime.KeepAlive(function)
-	return value
+	return function.token().owningValue(FunctionKind)
 }
 
 // Prototype returns function's immutable Prototype.
@@ -191,13 +182,7 @@ func (function *Function) token() *hostToken {
 }
 
 func (function *Function) runtimeObject() *functionObject {
-	token := function.token()
-	if token == nil ||
-		token.kind != FunctionKind ||
-		token.object == nil {
-		return nil
-	}
-	return (*functionObject)(token.object)
+	return (*functionObject)(function.token().objectPointer(FunctionKind))
 }
 
 func (function *functionObject) owningHandle() *Function {
