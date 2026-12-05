@@ -316,6 +316,14 @@ func (state *State) callMainCompactNone(
 		)
 	}
 
+	if state.closeContext == nil {
+		if failure := state.admitExecutionContext(); failure != nil {
+			return failure
+		}
+		if state.ambientDone != nil {
+			thread.resetContextBudget()
+		}
+	}
 	state.active = thread
 	thread.status = ThreadRunning
 	defer func() {
@@ -424,6 +432,7 @@ func (thread *threadObject) resetMainCall() {
 	thread.activeNativeToken = 0
 	thread.nativeCallDepth = 0
 	thread.errorHandlerDepth = 0
+	thread.contextBudget = 0
 	thread.state.limits = resourceLimits{
 		values: thread.state.options.MaxValues,
 		frames: thread.state.options.MaxFrames,

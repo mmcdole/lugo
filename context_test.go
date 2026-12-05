@@ -2199,3 +2199,129 @@ func resumeIntoWithContext(
 	})
 	return count, status, err
 }
+
+func TestContextCancelsNonTailRecursion(t *testing.T) {
+	state, err := New(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer state.Close()
+
+	chunk := mustLoadString(t, state, "@recurse-cancel.lua", `
+local function f(n)
+  if n == 0 then return 1 end
+  return f(n - 1) + f(n - 1)
+end
+return f(60)
+`)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err = callWithContext(t, state, ctx, chunk.Value())
+	var failure *Error
+	if !errors.As(err, &failure) ||
+		failure.Category() != ContextError ||
+		!errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("recursive cancellation = %#v; want ContextError(DeadlineExceeded)", err)
+	}
+	assertContextStateIdle(t, state)
+}
+
+func TestContextCancelsIdleCollectFinalizerAndClearsBudget(t *testing.T) {
+	t.Run("idle collect honors installed context", func(t *testing.T) {
+		state, err := New(Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+
+		loop := mustLoadString(t, state, "@gc-loop.lua", `
+return function()
+  while true do end
+end
+`)
+		results, err := state.Call(loop.Value())
+		if err != nil {
+			t.Fatal(err)
+		}
+		mt, err := state.NewTable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mt.RawSetString("__gc", results[0]); err != nil {
+			t.Fatal(err)
+		}
+		ud, err := state.NewUserData(struct{}{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := state.SetMetatable(ud.Value(), mt); err != nil {
+			t.Fatal(err)
+		}
+		ud = nil
+		runtime.GC()
+		runtime.GC()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		defer cancel()
+		if err := state.SetContext(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = state.RemoveContext() }()
+
+		err = state.Collect()
+		var failure *Error
+		if !errors.As(err, &failure) ||
+			failure.Category() != ContextError ||
+			!errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("idle Collect finalizer = %#v; want ContextError(DeadlineExceeded)", err)
+		}
+		assertContextStateIdle(t, state)
+	})
+
+	t.Run("finalizer installing context leaves main thread clean", func(t *testing.T) {
+		state, err := New(Options{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer state.Close()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		gcFn, err := state.NewNativeFunction(func(frame Frame) Outcome {
+			if err := frame.State().SetContext(ctx); err != nil {
+				frame.ThrowError(err)
+			}
+			return frame.Return()
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mt, err := state.NewTable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := mt.RawSetString("__gc", gcFn.Value()); err != nil {
+			t.Fatal(err)
+		}
+		for range 2 {
+			ud, err := state.NewUserData(struct{}{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := state.SetMetatable(ud.Value(), mt); err != nil {
+				t.Fatal(err)
+			}
+		}
+		runtime.GC()
+		runtime.GC()
+
+		if err := state.Collect(); err != nil {
+			t.Fatalf("Collect after finalizer SetContext: %v", err)
+		}
+		assertContextStateIdle(t, state)
+		if _, err := state.DoString("@after.lua", "return 42"); err != nil {
+			t.Fatalf("DoString after finalizer SetContext: %v", err)
+		}
+	})
+}

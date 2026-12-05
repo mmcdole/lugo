@@ -699,7 +699,8 @@ func verifyPrototypeInstruction(
 		}
 		if operation == opForPrep {
 			loop := prototype.code[target]
-			if loop.opcode() != opForLoop ||
+			if code.sbx() < 0 ||
+				loop.opcode() != opForLoop ||
 				loop.a() != code.a() ||
 				target+1+loop.sbx() != pc+1 {
 				return prototype.syntaxError(
